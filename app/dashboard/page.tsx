@@ -80,6 +80,7 @@ export default function UserDashboard() {
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const isTypingRef = useRef(false);
   const initializedMessageStreamRef = useRef<Set<string>>(new Set());
+  const hasInteractedRef = useRef(false);
 
   const effectiveMemberships = [
     ...memberships,
@@ -296,7 +297,9 @@ export default function UserDashboard() {
         const latestIncomingAdminMessage = newIncomingAdminMessages.at(-1);
         if (latestIncomingAdminMessage) {
           setLastNotifiedMessageId(selectedCompanyId, user.uid, latestIncomingAdminMessage.id);
-          audioRef.current?.play().catch(() => {});
+          if (hasInteractedRef.current) {
+            audioRef.current?.play().catch(() => {});
+          }
         }
       }
 
@@ -350,13 +353,19 @@ export default function UserDashboard() {
   }, [messages]);
 
   useEffect(() => {
-    const enableAudio = () => {
-      audioRef.current?.play().catch(() => {});
-      document.removeEventListener("click", enableAudio);
+    const markInteracted = () => {
+      hasInteractedRef.current = true;
+      document.removeEventListener("pointerdown", markInteracted);
+      document.removeEventListener("keydown", markInteracted);
     };
 
-    document.addEventListener("click", enableAudio);
-    return () => document.removeEventListener("click", enableAudio);
+    document.addEventListener("pointerdown", markInteracted);
+    document.addEventListener("keydown", markInteracted);
+
+    return () => {
+      document.removeEventListener("pointerdown", markInteracted);
+      document.removeEventListener("keydown", markInteracted);
+    };
   }, []);
 
   useEffect(() => {
