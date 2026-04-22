@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <g transform="translate(50, 50) rotate(15) translate(-50, -50)">
+    <!-- Dice Body -->
+    <rect x="10" y="10" width="80" height="80" rx="20" ry="20" fill="#ffffff" stroke="#e11d48" stroke-width="8" stroke-linejoin="round" />
+    <!-- Pips (5) -->
+    <circle cx="30" cy="30" r="9" fill="#e11d48" />
+    <circle cx="70" cy="70" r="9" fill="#e11d48" />
+    <circle cx="50" cy="50" r="9" fill="#e11d48" />
+    <circle cx="30" cy="70" r="9" fill="#e11d48" />
+    <circle cx="70" cy="30" r="9" fill="#e11d48" />
+  </g>
+</svg>

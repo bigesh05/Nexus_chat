@@ -1,0 +1,72 @@
+import type { Firestore, Timestamp } from "firebase/firestore";
+import { collection, doc } from "firebase/firestore";
+
+export type MembershipStatus = "pending" | "approved";
+
+export type AppUserProfile = {
+  email?: string | null;
+  role?: "admin" | "user";
+  companyId?: string;
+  companyName?: string;
+  displayName?: string;
+  online?: boolean;
+  lastSeen?: Timestamp;
+};
+
+export type CompanyRecord = {
+  companyId: string;
+  name: string;
+  createdAt?: Timestamp;
+};
+
+export type MembershipRecord = {
+  companyId: string;
+  companyName: string;
+  userId: string;
+  userEmail: string;
+  status: MembershipStatus;
+  requestedAt?: Timestamp;
+  approvedAt?: Timestamp;
+  updatedAt?: Timestamp;
+};
+
+export type ConversationRecord = {
+  companyId: string;
+  companyName: string;
+  userId: string;
+  userEmail: string;
+  lastMessageAt?: Timestamp;
+  lastMessageText?: string;
+  lastSenderRole?: "admin" | "user";
+  unreadForAdmin?: number;
+  unreadForUser?: number;
+};
+
+export type ChatMessageRecord = {
+  id: string;
+  text?: string;
+  senderId?: string;
+  senderRole?: "admin" | "user";
+  senderLabel?: string;
+  createdAt?: Timestamp;
+  seen?: boolean;
+  imageUrl?: string | null;
+};
+
+export const getCompanyRef = (db: Firestore, companyId: string) =>
+  doc(db, "companies", companyId);
+
+export const getMembershipRef = (db: Firestore, companyId: string, userId: string) =>
+  doc(db, "companies", companyId, "memberships", userId);
+
+export const getUserMembershipRef = (db: Firestore, userId: string, companyId: string) =>
+  doc(db, "users", userId, "memberships", companyId);
+
+export const getConversationRef = (db: Firestore, companyId: string, userId: string) =>
+  doc(db, "companies", companyId, "conversations", userId);
+
+export const getMessagesCollection = (db: Firestore, companyId: string, userId: string) =>
+  collection(db, "companies", companyId, "conversations", userId, "messages");
+
+export const getTypingRef = (db: Firestore, companyId: string, userId: string, actor: "admin" | "user") =>
+  doc(db, "companies", companyId, "conversations", userId, "typing", actor);
