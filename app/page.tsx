@@ -154,12 +154,20 @@ export default function Home() {
           <p className="text-gray-600 dark:text-gray-400 text-lg mb-10 max-w-xl mx-auto">
             Join the thousands of users protecting their conversations. Sign up for Nexus Chat today and experience secure communication done right.
           </p>
-          <Link
-            href="/signup"
-            className="inline-block px-10 py-4 bg-gray-900 dark:bg-white text-white dark:text-gray-900 font-bold rounded-full transition-transform hover:scale-105 shadow-xl text-lg"
-          >
-            Create Your Account
-          </Link>
+          <div className="flex flex-col sm:flex-row justify-center gap-4">
+            <Link
+              href="/signup"
+              className="inline-block px-10 py-4 bg-gray-900 dark:bg-white text-white dark:text-gray-900 font-bold rounded-full transition-transform hover:scale-105 shadow-xl text-lg"
+            >
+              Create Your Account
+            </Link>
+            <Link
+              href="/contact"
+              className="inline-block px-10 py-4 bg-white/70 dark:bg-slate-900/60 text-gray-900 dark:text-white font-bold rounded-full border border-gray-200 dark:border-slate-700 transition-transform hover:scale-105 shadow-xl text-lg"
+            >
+              Contact for Company Setup
+            </Link>
+          </div>
           <p className="mt-6 text-sm text-gray-500 dark:text-gray-400">
             Already have an account? <Link href="/login" className="text-blue-600 dark:text-blue-400 font-medium hover:underline">Log in</Link>
           </p>
