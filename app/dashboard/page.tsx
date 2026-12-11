@@ -39,8 +39,6 @@ import {
   getUserMembershipRef,
 } from "../lib/company-chat";
 
-const LEGACY_COMPANY_ID = "dologaming";
-const LEGACY_COMPANY_NAME = "Dologaming";
 const getConversationNotificationKey = (companyId: string, userId: string) =>
   `nexus:last-notified:${userId}:${companyId}`;
 
@@ -81,7 +79,6 @@ export default function UserDashboard() {
   const [isTyping, setIsTyping] = useState(false);
   const [activeCompanyAdmins, setActiveCompanyAdmins] = useState<AppUserProfile[]>([]);
   const [conversationMap, setConversationMap] = useState<Record<string, ConversationRecord>>({});
-  const [hasLegacyDologamingChat, setHasLegacyDologamingChat] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [myProfile, setMyProfile] = useState<AppUserProfile | null>(null);
   // Live company details (name, description, ...) for every company the customer has joined.
@@ -103,17 +100,6 @@ export default function UserDashboard() {
         ? [selectedMembershipFallback]
         : []
     ),
-    ...(
-      memberships.some((membership) => membership.companyId === LEGACY_COMPANY_ID) || !hasLegacyDologamingChat
-        ? []
-        : [{
-            companyId: LEGACY_COMPANY_ID,
-            companyName: LEGACY_COMPANY_NAME,
-            userId: user?.uid ?? "",
-            userEmail: user?.email ?? "Unknown user",
-            status: "approved" as const,
-          }]
-    ),
   ]
     .map((membership) => ({
       ...membership,
@@ -122,13 +108,12 @@ export default function UserDashboard() {
     .sort((a, b) => a.companyName.localeCompare(b.companyName));
 
   const activeMembership = effectiveMemberships.find((membership) => membership.companyId === selectedCompanyId) ?? null;
-  const isLegacyDologamingChat = selectedCompanyId === LEGACY_COMPANY_ID && hasLegacyDologamingChat;
 
   const activeConversation = selectedCompanyId ? conversationMap[selectedCompanyId] : undefined;
   const activeCompanyName = activeMembership?.companyName ?? activeConversation?.companyName ?? "Company";
   const activeCompanyDetails = selectedCompanyId ? companyDetails[selectedCompanyId] : undefined;
   const myLabel = myProfile?.displayName || user?.email || "Customer";
-  const canChat = activeMembership?.status === "approved" || isLegacyDologamingChat;
+  const canChat = activeMembership?.status === "approved";
   const hasActiveAdmin = activeCompanyAdmins.some((admin) => admin.online);
   const latestAdminLastSeen = activeCompanyAdmins.reduce<AppUserProfile["lastSeen"] | null>((latest, admin) => {
     if (!admin.lastSeen) return latest;
@@ -228,15 +213,6 @@ export default function UserDashboard() {
   useEffect(() => {
     if (!user) return;
 
-    void getDoc(doc(db, "chats", user.uid)).then((chatSnap) => {
-      setHasLegacyDologamingChat(chatSnap.exists());
-      setSelectedCompanyId((current) => current ?? (chatSnap.exists() ? LEGACY_COMPANY_ID : null));
-    });
-  }, [user]);
-
-  useEffect(() => {
-    if (!user) return;
-
     const membershipsQuery = query(
       collection(db, "users", user.uid, "memberships"),
       orderBy("companyName")
@@ -250,32 +226,15 @@ export default function UserDashboard() {
       setMemberships(nextMemberships);
 
       setSelectedCompanyId((current) => {
-        if (current && (nextMemberships.some((membership) => membership.companyId === current) || (current === LEGACY_COMPANY_ID && hasLegacyDologamingChat))) {
+        if (current && nextMemberships.some((membership) => membership.companyId === current)) {
           return current;
         }
 
-        return nextMemberships[0]?.companyId ?? (hasLegacyDologamingChat ? LEGACY_COMPANY_ID : null);
+        return nextMemberships[0]?.companyId ?? null;
       });
     }, (error) => console.warn("Membership listener error:", error));
 
     return () => unsubscribe();
-  }, [hasLegacyDologamingChat, user]);
-
-  useEffect(() => {
-    if (!user) return;
-
-    const syncLegacyMembership = async () => {
-      const legacyMembershipSnap = await getDoc(getMembershipRef(db, LEGACY_COMPANY_ID, user.uid));
-      if (!legacyMembershipSnap.exists()) return;
-
-      await setDoc(
-        getUserMembershipRef(db, user.uid, LEGACY_COMPANY_ID),
-        legacyMembershipSnap.data(),
-        { merge: true }
-      );
-    };
-
-    void syncLegacyMembership();
   }, [user]);
 
   useEffect(() => {
@@ -321,9 +280,7 @@ export default function UserDashboard() {
     }
 
     const streamKey = `${user.uid}:${selectedCompanyId}`;
-    const messagesQuery = isLegacyDologamingChat
-      ? query(collection(db, "chats", user.uid, "messages"), orderBy("createdAt"))
-      : query(getMessagesCollection(db, selectedCompanyId, user.uid), orderBy("createdAt"));
+    const messagesQuery = query(getMessagesCollection(db, selectedCompanyId, user.uid), orderBy("createdAt"));
 
     const unsubscribe = onSnapshot(messagesQuery, (snapshot) => {
       const nextMessages = snapshot.docs.map((docSnap) => ({
@@ -364,21 +321,19 @@ export default function UserDashboard() {
     }, (error) => console.warn("Message listener error:", error));
 
     return () => unsubscribe();
-  }, [canChat, isLegacyDologamingChat, selectedCompanyId, user]);
+  }, [canChat, selectedCompanyId, user]);
 
   useEffect(() => {
     if (!user || !selectedCompanyId || !canChat) return;
 
-    const typingRef = isLegacyDologamingChat
-      ? doc(db, "chats", user.uid, "typing", "admin")
-      : getTypingRef(db, selectedCompanyId, user.uid, "admin");
+    const typingRef = getTypingRef(db, selectedCompanyId, user.uid, "admin");
 
     const unsubscribe = onSnapshot(typingRef, (docSnap) => {
       setIsTyping(Boolean(docSnap.data()?.isTyping));
     }, (error) => console.warn("Typing listener error:", error));
 
     return () => unsubscribe();
-  }, [canChat, isLegacyDologamingChat, selectedCompanyId, user]);
+  }, [canChat, selectedCompanyId, user]);
 
   useEffect(() => {
     if (!selectedCompanyId) return;
@@ -421,9 +376,9 @@ export default function UserDashboard() {
     if (!user || !selectedCompanyId || !canChat || messages.length === 0) return;
 
     const unseenAdminMessages = messages.filter((message) => message.senderRole === "admin" && !message.seen);
-    if (unseenAdminMessages.length === 0 && (!activeConversation?.unreadForUser || isLegacyDologamingChat)) return;
+    if (unseenAdminMessages.length === 0 && !activeConversation?.unreadForUser) return;
 
-    if (activeConversation?.unreadForUser && !isLegacyDologamingChat) {
+    if (activeConversation?.unreadForUser) {
       void setDoc(getConversationRef(db, selectedCompanyId, user.uid), {
         unreadForUser: 0,
       }, { merge: true });
@@ -433,16 +388,14 @@ export default function UserDashboard() {
       void Promise.all(
         unseenAdminMessages.map((message) =>
           setDoc(
-            isLegacyDologamingChat
-              ? doc(db, "chats", user.uid, "messages", message.id)
-              : doc(getMessagesCollection(db, selectedCompanyId, user.uid), message.id),
+            doc(getMessagesCollection(db, selectedCompanyId, user.uid), message.id),
             { seen: true },
             { merge: true }
           )
         )
       );
     }
-  }, [activeConversation?.unreadForUser, canChat, isLegacyDologamingChat, messages, selectedCompanyId, user]);
+  }, [activeConversation?.unreadForUser, canChat, messages, selectedCompanyId, user]);
 
   const filteredMemberships = effectiveMemberships.filter((membership) =>
     membership.companyName.toLowerCase().includes(companySearch.toLowerCase()) ||
@@ -560,9 +513,7 @@ export default function UserDashboard() {
 
     if (!user || !selectedCompanyId || !canChat) return;
 
-    const typingRef = isLegacyDologamingChat
-      ? doc(db, "chats", user.uid, "typing", "user")
-      : getTypingRef(db, selectedCompanyId, user.uid, "user");
+    const typingRef = getTypingRef(db, selectedCompanyId, user.uid, "user");
     if (!isTypingRef.current) {
       isTypingRef.current = true;
       await setDoc(typingRef, {
@@ -591,9 +542,7 @@ export default function UserDashboard() {
 
     const trimmedMessage = newMessage.trim();
     const fileToSend = imageFile;
-    const typingRef = isLegacyDologamingChat
-      ? doc(db, "chats", user.uid, "typing", "user")
-      : getTypingRef(db, selectedCompanyId, user.uid, "user");
+    const typingRef = getTypingRef(db, selectedCompanyId, user.uid, "user");
 
     try {
       isTypingRef.current = false;
@@ -612,9 +561,7 @@ export default function UserDashboard() {
       }
 
       await addDoc(
-        isLegacyDologamingChat
-          ? collection(db, "chats", user.uid, "messages")
-          : getMessagesCollection(db, selectedCompanyId, user.uid),
+        getMessagesCollection(db, selectedCompanyId, user.uid),
         {
           text: trimmedMessage,
           senderId: user.uid,
@@ -630,19 +577,17 @@ export default function UserDashboard() {
       setNewMessage("");
       setImageFile(null);
 
-      if (!isLegacyDologamingChat) {
-        await setDoc(getConversationRef(db, selectedCompanyId, user.uid), {
-          companyId: selectedCompanyId,
-          companyName: activeCompanyName,
-          userId: user.uid,
-          userEmail: user.email ?? "Unknown user",
-          lastMessageAt: serverTimestamp(),
-          lastMessageText: trimmedMessage || "Sent an image",
-          lastSenderRole: "user",
-          unreadForAdmin: increment(1),
-          unreadForUser: 0,
-        }, { merge: true }).catch((error) => console.warn("Conversation update failed:", error));
-      }
+      await setDoc(getConversationRef(db, selectedCompanyId, user.uid), {
+        companyId: selectedCompanyId,
+        companyName: activeCompanyName,
+        userId: user.uid,
+        userEmail: user.email ?? "Unknown user",
+        lastMessageAt: serverTimestamp(),
+        lastMessageText: trimmedMessage || "Sent an image",
+        lastSenderRole: "user",
+        unreadForAdmin: increment(1),
+        unreadForUser: 0,
+      }, { merge: true }).catch((error) => console.warn("Conversation update failed:", error));
     } catch (error) {
       console.error("Send failed:", error);
       setSendError("Your message wasn't sent. Check your connection and try again.");

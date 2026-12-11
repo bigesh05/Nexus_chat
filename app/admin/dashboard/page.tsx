@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import type { User } from "firebase/auth";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { db, getFirebaseAuth } from "../../lib/firebase";
 import { registerPushToken } from "../../lib/push";
 import AccountFooter from "../../components/AccountFooter";
@@ -39,8 +39,6 @@ import {
   MAX_IMAGE_BYTES,
 } from "../../lib/company-chat";
 
-const LEGACY_COMPANY_ID = "dologaming";
-const LEGACY_COMPANY_NAME = "Dologaming";
 
 type CompanyUserRow = MembershipRecord & {
   conversation?: ConversationRecord;
@@ -71,8 +69,6 @@ export default function AdminDashboard() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isUserTyping, setIsUserTyping] = useState(false);
   const [selectedUserProfile, setSelectedUserProfile] = useState<AppUserProfile | null>(null);
-  const [legacyChatUserIds, setLegacyChatUserIds] = useState<string[]>([]);
-  const [userDirectory, setUserDirectory] = useState<Record<string, AppUserProfile>>({});
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [myProfile, setMyProfile] = useState<AppUserProfile | null>(null);
   const [company, setCompany] = useState<CompanyRecord | null>(null);
@@ -85,27 +81,7 @@ export default function AdminDashboard() {
   const companyId = adminProfile?.companyId ?? "";
   const companyName = company?.name || adminProfile?.companyName || companyId;
   const myDisplayName = myProfile?.displayName ?? adminProfile?.displayName;
-  const isLegacyCompany = companyId === LEGACY_COMPANY_ID;
-
-  const legacyUsers = useMemo<MembershipRecord[]>(() => {
-    if (!isLegacyCompany) return [];
-
-    return legacyChatUserIds
-      .filter((userId) => !approvedMembers.some((member) => member.userId === userId))
-      .map((userId) => ({
-        companyId: LEGACY_COMPANY_ID,
-        companyName: LEGACY_COMPANY_NAME,
-        userId,
-        userEmail: userDirectory[userId]?.email ?? userId,
-        status: "approved" as const,
-      }));
-  }, [approvedMembers, isLegacyCompany, legacyChatUserIds, userDirectory]);
-
-  const allApprovedMembers = useMemo(
-    () => [...approvedMembers, ...legacyUsers],
-    [approvedMembers, legacyUsers]
-  );
-  const isLegacySelectedUser = isLegacyCompany && !!selectedUserId && legacyChatUserIds.includes(selectedUserId);
+  const allApprovedMembers = approvedMembers;
 
   const companyUsers: CompanyUserRow[] = allApprovedMembers
     .map((member) => ({
@@ -228,8 +204,8 @@ export default function AdminDashboard() {
       const members = snapshot.docs.map((docSnap) => docSnap.data() as MembershipRecord);
       setApprovedMembers(members.sort((a, b) => a.userEmail.localeCompare(b.userEmail)));
       setSelectedUserId((current) => {
-        if (current && (members.some((member) => member.userId === current) || legacyChatUserIds.includes(current))) return current;
-        return members[0]?.userId ?? legacyChatUserIds[0] ?? null;
+        if (current && members.some((member) => member.userId === current)) return current;
+        return members[0]?.userId ?? null;
       });
     }, (error) => console.warn("Approved membership listener error:", error));
 
@@ -242,54 +218,12 @@ export default function AdminDashboard() {
       unsubscribeApproved();
       unsubscribePending();
     };
-  }, [companyId, legacyChatUserIds]);
-
-  useEffect(() => {
-    if (!isLegacyCompany) return;
-
-    const unsubscribeChats = onSnapshot(collection(db, "chats"), (snapshot) => {
-      const ids = snapshot.docs.map((docSnap) => docSnap.id);
-      setLegacyChatUserIds(ids);
-      setSelectedUserId((current) => current ?? ids[0] ?? null);
-    }, (error) => console.warn("Legacy chat listener error:", error));
-
-    return () => unsubscribeChats();
-  }, [isLegacyCompany]);
-
-  // Look up emails for legacy chat users one by one: the rules only let an admin read
-  // profiles of their own customers, never the whole users collection.
-  const legacyIdsKey = legacyChatUserIds.join(",");
-  useEffect(() => {
-    if (!isLegacyCompany || !legacyIdsKey) return;
-
-    let cancelled = false;
-    const ids = legacyIdsKey.split(",");
-    void Promise.all(
-      ids.map((userId) =>
-        getDoc(doc(db, "users", userId))
-          .then((snap) => [userId, snap.exists() ? (snap.data() as AppUserProfile) : null] as const)
-          .catch(() => [userId, null] as const)
-      )
-    ).then((entries) => {
-      if (cancelled) return;
-      const nextDirectory: Record<string, AppUserProfile> = {};
-      entries.forEach(([userId, profile]) => {
-        if (profile) nextDirectory[userId] = profile;
-      });
-      setUserDirectory(nextDirectory);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isLegacyCompany, legacyIdsKey]);
+  }, [companyId]);
 
   useEffect(() => {
     if (!companyId || allApprovedMembers.length === 0) return;
 
-    const unsubscribers = allApprovedMembers
-      .filter((member) => !(isLegacyCompany && legacyChatUserIds.includes(member.userId)))
-      .map((member) =>
+    const unsubscribers = allApprovedMembers.map((member) =>
       onSnapshot(getConversationRef(db, companyId, member.userId), (docSnap) => {
         setConversationMap((prev) => {
           const next = { ...prev };
@@ -306,14 +240,12 @@ export default function AdminDashboard() {
     );
 
     return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
-  }, [allApprovedMembers, companyId, isLegacyCompany, legacyChatUserIds]);
+  }, [allApprovedMembers, companyId]);
 
   useEffect(() => {
     if (!companyId || !selectedUserId) return;
 
-    const messagesQuery = isLegacySelectedUser
-      ? query(collection(db, "chats", selectedUserId, "messages"), orderBy("createdAt"))
-      : query(getMessagesCollection(db, companyId, selectedUserId), orderBy("createdAt"));
+    const messagesQuery = query(getMessagesCollection(db, companyId, selectedUserId), orderBy("createdAt"));
 
     const unsubscribe = onSnapshot(messagesQuery, (snapshot) => {
       const nextMessages = snapshot.docs.map((docSnap) => ({
@@ -325,19 +257,19 @@ export default function AdminDashboard() {
     }, (error) => console.warn("Message listener error:", error));
 
     return () => unsubscribe();
-  }, [companyId, isLegacySelectedUser, selectedUserId]);
+  }, [companyId, selectedUserId]);
 
   useEffect(() => {
     if (!companyId || !selectedUserId) return;
 
     const unsubscribe = onSnapshot(
-      isLegacySelectedUser ? doc(db, "chats", selectedUserId, "typing", "user") : getTypingRef(db, companyId, selectedUserId, "user"),
+      getTypingRef(db, companyId, selectedUserId, "user"),
       (docSnap) => {
       setIsUserTyping(Boolean(docSnap.data()?.isTyping));
     }, (error) => console.warn("Typing listener error:", error));
 
     return () => unsubscribe();
-  }, [companyId, isLegacySelectedUser, selectedUserId]);
+  }, [companyId, selectedUserId]);
 
   useEffect(() => {
     if (!selectedUserId) return;
@@ -357,9 +289,9 @@ export default function AdminDashboard() {
     if (!companyId || !selectedUserId || messages.length === 0) return;
 
     const unseenMessages = messages.filter((message) => message.senderRole === "user" && !message.seen);
-    if (unseenMessages.length === 0 && (!activeConversation?.unreadForAdmin || isLegacySelectedUser)) return;
+    if (unseenMessages.length === 0 && !activeConversation?.unreadForAdmin) return;
 
-    if (activeConversation?.unreadForAdmin && !isLegacySelectedUser) {
+    if (activeConversation?.unreadForAdmin) {
       void setDoc(getConversationRef(db, companyId, selectedUserId), {
         unreadForAdmin: 0,
       }, { merge: true });
@@ -369,16 +301,14 @@ export default function AdminDashboard() {
       void Promise.all(
         unseenMessages.map((message) =>
             setDoc(
-            isLegacySelectedUser
-              ? doc(db, "chats", selectedUserId, "messages", message.id)
-              : doc(getMessagesCollection(db, companyId, selectedUserId), message.id),
+            doc(getMessagesCollection(db, companyId, selectedUserId), message.id),
             { seen: true },
             { merge: true }
           )
         )
       );
     }
-  }, [activeConversation?.unreadForAdmin, companyId, isLegacySelectedUser, messages, selectedUserId]);
+  }, [activeConversation?.unreadForAdmin, companyId, messages, selectedUserId]);
 
   const handleLogout = async () => {
     if (!auth || !user || !adminProfile) return;
@@ -429,9 +359,7 @@ export default function AdminDashboard() {
 
     if (!companyId || !selectedUserId || !adminProfile) return;
 
-    const typingRef = isLegacySelectedUser
-      ? doc(db, "chats", selectedUserId, "typing", "admin")
-      : getTypingRef(db, companyId, selectedUserId, "admin");
+    const typingRef = getTypingRef(db, companyId, selectedUserId, "admin");
     const senderLabel = myDisplayName || user?.email || `${companyName} support`;
 
     if (!isTypingRef.current) {
@@ -492,7 +420,7 @@ export default function AdminDashboard() {
     try {
       isTypingRef.current = false;
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-      void setDoc(isLegacySelectedUser ? doc(db, "chats", selectedUserId, "typing", "admin") : getTypingRef(db, companyId, selectedUserId, "admin"), {
+      void setDoc(getTypingRef(db, companyId, selectedUserId, "admin"), {
         isTyping: false,
         senderLabel,
       }, { merge: true }).catch(() => undefined);
@@ -508,9 +436,7 @@ export default function AdminDashboard() {
       }
 
       await addDoc(
-        isLegacySelectedUser
-          ? collection(db, "chats", selectedUserId, "messages")
-          : getMessagesCollection(db, companyId, selectedUserId),
+        getMessagesCollection(db, companyId, selectedUserId),
         {
           text: trimmedMessage,
           senderId: user.uid,
@@ -526,19 +452,17 @@ export default function AdminDashboard() {
       setNewMessage("");
       setAttachment(null);
 
-      if (!isLegacySelectedUser) {
-        await setDoc(getConversationRef(db, companyId, selectedUserId), {
-          companyId,
-          companyName,
-          userId: selectedUserId,
-          userEmail: companyUsers.find((member) => member.userId === selectedUserId)?.userEmail ?? "Unknown user",
-          lastMessageAt: serverTimestamp(),
-          lastMessageText: trimmedMessage || "Sent an image",
-          lastSenderRole: "admin",
-          unreadForAdmin: 0,
-          unreadForUser: increment(1),
-        }, { merge: true }).catch((error) => console.warn("Conversation update failed:", error));
-      }
+      await setDoc(getConversationRef(db, companyId, selectedUserId), {
+        companyId,
+        companyName,
+        userId: selectedUserId,
+        userEmail: companyUsers.find((member) => member.userId === selectedUserId)?.userEmail ?? "Unknown user",
+        lastMessageAt: serverTimestamp(),
+        lastMessageText: trimmedMessage || "Sent an image",
+        lastSenderRole: "admin",
+        unreadForAdmin: 0,
+        unreadForUser: increment(1),
+      }, { merge: true }).catch((error) => console.warn("Conversation update failed:", error));
     } catch (error) {
       console.error("Send failed:", error);
       setSendError("Your message wasn't sent. Check your connection and try again.");

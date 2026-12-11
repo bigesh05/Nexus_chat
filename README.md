@@ -36,7 +36,6 @@ Open http://localhost:3000. The app talks to the live Firebase project
   - `conversations/{uid}`: one customer's chat with the company (last message, unread counts).
     - `messages/{id}`: chat messages.
     - `typing/{admin|user}`: typing indicators.
-- `chats/{uid}`: older Dologaming chats from before companies existed.
 - Storage `company_chat_images/{companyId}/{uid}/...`: images sent in chats.
 
 ## Adding a company or an admin
@@ -80,21 +79,19 @@ npx firebase-tools deploy --only functions
 Optionally set `APP_URL` (for example `https://your-domain.com`) in
 `functions/.env` so tapping a notification opens the app.
 
-## Old Dologaming chats
+## Moving chats from the old `chats` collection
 
-Customers from before companies existed have their chat in `chats/{uid}`.
-`functions/scripts/migrate-legacy-chats.js` copies them into
-`companies/dologaming/...` (it never deletes the originals):
+Before companies existed, each customer's chat lived in `chats/{uid}`. The app no
+longer reads that collection. `functions/scripts/move-old-chats.js` copies those
+chats into a company (it never deletes the originals, and running it twice
+doesn't duplicate anything):
 
 ```bash
 cd functions
 gcloud auth application-default login
-node scripts/migrate-legacy-chats.js          # dry run, changes nothing
-node scripts/migrate-legacy-chats.js --apply  # copy
+node scripts/move-old-chats.js --company=<companyId>          # dry run, changes nothing
+node scripts/move-old-chats.js --company=<companyId> --apply  # copy
 ```
-
-After the copy, the special `dologaming` code paths in both dashboards can be
-removed.
 
 ## Deploy the app
 
