@@ -20,7 +20,7 @@ type Props = {
 const MAX = { displayName: 60, phone: 30, about: 300, name: 80, description: 500, website: 200, supportEmail: 120 };
 
 const inputClass =
-  "w-full px-3 py-2 bg-gray-100 dark:bg-slate-800 border border-transparent focus:border-indigo-500 rounded-xl text-sm focus:outline-none transition-colors text-gray-900 dark:text-gray-100 placeholder-gray-500 disabled:opacity-60";
+  "w-full px-3 py-2 bg-gray-100 dark:bg-slate-800 border border-transparent focus:border-indigo-500 rounded-xl text-base md:text-sm focus:outline-none transition-colors text-gray-900 dark:text-gray-100 placeholder-gray-500 disabled:opacity-60";
 
 function Field({
   label,
