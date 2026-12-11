@@ -99,7 +99,8 @@ service cloud.firestore {
             (request.resource.data.status == 'pending' ||
               request.resource.data.status == get(companyMembershipPath(companyId, userId)).data.status));
 
-        allow delete: if false;
+        // A customer may clear their own entry (cancel, leave, or hide a declined request).
+        allow delete: if isSelf(userId);
       }
     }
 
@@ -140,7 +141,8 @@ service cloud.firestore {
           request.resource.data.userId == resource.data.userId &&
           request.resource.data.companyId == resource.data.companyId;
 
-        allow delete: if isCompanyAdmin(companyId);
+        // The admin declines or removes; the customer cancels or leaves.
+        allow delete: if isCompanyAdmin(companyId) || isSelf(userId);
       }
 
       match /conversations/{userId} {

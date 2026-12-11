@@ -6,6 +6,7 @@ import { signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { getNextPath } from "../lib/next-path";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -39,7 +40,7 @@ export default function LoginPage() {
         setError("This portal is for users only. Please use the Admin Portal.");
         return;
       } else {
-        router.push("/dashboard");
+        router.push(getNextPath());
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to sign in.");
@@ -114,7 +115,12 @@ export default function LoginPage() {
           
           <p className="mt-6 text-center text-sm text-gray-600 dark:text-gray-400">
             Don&apos;t have an account?{" "}
-            <Link href="/signup" className="text-blue-600 dark:text-blue-400 font-medium hover:underline">
+            <Link href="/signup" onClick={(event) => {
+              // Keep an invite link (?next=...) when switching between sign-in and sign-up.
+              if (!window.location.search) return;
+              event.preventDefault();
+              router.push(`/signup${window.location.search}`);
+            }} className="text-blue-600 dark:text-blue-400 font-medium hover:underline">
               Sign up
             </Link>
           </p>
