@@ -249,19 +249,36 @@ export default function AdminDashboard() {
       setSelectedUserId((current) => current ?? ids[0] ?? null);
     }, (error) => console.warn("Legacy chat listener error:", error));
 
-    const unsubscribeUsers = onSnapshot(query(collection(db, "users"), where("role", "==", "user")), (snapshot) => {
+    return () => unsubscribeChats();
+  }, [isLegacyCompany]);
+
+  // Look up emails for legacy chat users one by one: the rules only let an admin read
+  // profiles of their own customers, never the whole users collection.
+  const legacyIdsKey = legacyChatUserIds.join(",");
+  useEffect(() => {
+    if (!isLegacyCompany || !legacyIdsKey) return;
+
+    let cancelled = false;
+    const ids = legacyIdsKey.split(",");
+    void Promise.all(
+      ids.map((userId) =>
+        getDoc(doc(db, "users", userId))
+          .then((snap) => [userId, snap.exists() ? (snap.data() as AppUserProfile) : null] as const)
+          .catch(() => [userId, null] as const)
+      )
+    ).then((entries) => {
+      if (cancelled) return;
       const nextDirectory: Record<string, AppUserProfile> = {};
-      snapshot.docs.forEach((docSnap) => {
-        nextDirectory[docSnap.id] = docSnap.data() as AppUserProfile;
+      entries.forEach(([userId, profile]) => {
+        if (profile) nextDirectory[userId] = profile;
       });
       setUserDirectory(nextDirectory);
-    }, (error) => console.warn("User directory listener error:", error));
+    });
 
     return () => {
-      unsubscribeChats();
-      unsubscribeUsers();
+      cancelled = true;
     };
-  }, [isLegacyCompany]);
+  }, [isLegacyCompany, legacyIdsKey]);
 
   useEffect(() => {
     if (!companyId || allApprovedMembers.length === 0) return;

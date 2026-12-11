@@ -294,7 +294,7 @@ export default function ProfileDialog({ user, role, companyId, onClose }: Props)
                 className={inputClass}
               />
             </Field>
-            <Field label="Phone" hint={isAdmin ? "Visible to signed-in customers." : "Only you and company support can see this."}>
+            <Field label="Phone" hint={isAdmin ? "Visible to your company's customers." : "Only you and support at companies you joined can see this."}>
               <input
                 type="tel"
                 value={phone}
