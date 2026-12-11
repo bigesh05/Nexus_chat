@@ -57,17 +57,12 @@ service cloud.firestore {
       return exists(companyMembershipPath(companyId, userId));
     }
 
-    function hasLegacyChat(userId) {
-      return exists(/databases/$(database)/documents/chats/$(userId));
-    }
-
     // An admin may read a profile only if that person has asked to join, or joined,
-    // the admin's company, is a fellow admin of it, or (Dologaming only) has a legacy chat.
+    // the admin's company, or is a fellow admin of it.
     function adminCanRead(userId) {
       return isAdmin() && (
         hasMembership(myCompanyId(), userId) ||
-        resource.data.get('companyId', '') == myCompanyId() ||
-        (myCompanyId() == 'dologaming' && hasLegacyChat(userId))
+        resource.data.get('companyId', '') == myCompanyId()
       );
     }
 
@@ -76,8 +71,7 @@ service cloud.firestore {
     function customerCanReadAdmin() {
       return signedIn() &&
         resource.data.get('role', '') == 'admin' &&
-        (hasMembership(resource.data.get('companyId', ''), request.auth.uid) ||
-          (resource.data.get('companyId', '') == 'dologaming' && hasLegacyChat(request.auth.uid)));
+        hasMembership(resource.data.get('companyId', ''), request.auth.uid);
     }
 
     // ---------- users ----------
@@ -176,36 +170,6 @@ service cloud.firestore {
           allow write: if (isApprovedSelf(companyId, userId) && actor == 'user') ||
             (isCompanyAdmin(companyId) && actor == 'admin');
         }
-      }
-    }
-
-    // ---------- legacy Dologaming chats (before companies existed) ----------
-    function isDologamingAdmin() {
-      return isCompanyAdmin('dologaming');
-    }
-
-    match /chats/{userId} {
-      allow read, write: if isSelf(userId) || isDologamingAdmin();
-
-      match /messages/{messageId} {
-        allow read: if isSelf(userId) || isDologamingAdmin();
-
-        allow create: if
-          (isSelf(userId) &&
-            request.resource.data.senderId == request.auth.uid &&
-            request.resource.data.senderRole == 'user') ||
-          (isDologamingAdmin() &&
-            request.resource.data.senderId == request.auth.uid &&
-            request.resource.data.senderRole == 'admin');
-
-        allow update: if (isSelf(userId) || isDologamingAdmin()) && onlyChanges(['seen']);
-        allow delete: if false;
-      }
-
-      match /typing/{actor} {
-        allow read: if isSelf(userId) || isDologamingAdmin();
-        allow write: if (isSelf(userId) && actor == 'user') ||
-          (isDologamingAdmin() && actor == 'admin');
       }
     }
   }

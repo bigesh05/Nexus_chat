@@ -12,7 +12,6 @@ const { getMessaging } = require("firebase-admin/messaging");
 initializeApp();
 const db = getFirestore();
 
-const LEGACY_COMPANY_ID = "dologaming";
 const APP_URL = process.env.APP_URL || "";
 
 const DEAD_TOKEN_ERRORS = new Set([
@@ -86,13 +85,5 @@ exports.sendChatPush = onDocumentCreated(
   async (event) => {
     if (!event.data) return;
     await notify({ ...event.params, message: event.data.data() });
-  }
-);
-
-exports.sendLegacyChatPush = onDocumentCreated(
-  "chats/{userId}/messages/{messageId}",
-  async (event) => {
-    if (!event.data) return;
-    await notify({ companyId: LEGACY_COMPANY_ID, userId: event.params.userId, message: event.data.data() });
   }
 );
