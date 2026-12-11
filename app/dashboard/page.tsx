@@ -840,7 +840,7 @@ export default function UserDashboard() {
             </div>
 
             {isTyping && (
-              <div className="absolute top-[88px] left-0 w-full px-8 py-2 bg-indigo-50/80 dark:bg-indigo-900/20 backdrop-blur-sm border-b border-indigo-100 dark:border-indigo-900/30 text-xs text-indigo-700 dark:text-indigo-300 flex items-center space-x-2 z-0 animate-fade-in-up">
+              <div className="w-full px-8 py-2 bg-indigo-50/80 dark:bg-indigo-900/20 backdrop-blur-sm border-b border-indigo-100 dark:border-indigo-900/30 text-xs text-indigo-700 dark:text-indigo-300 flex items-center space-x-2 z-0 animate-fade-in-up">
                 <span className="font-medium animate-pulse">{activeCompanyName} support is typing...</span>
               </div>
             )}
