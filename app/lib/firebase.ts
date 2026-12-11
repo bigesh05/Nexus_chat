@@ -9,7 +9,7 @@ const firebaseConfig = {
   apiKey: "AIzaSyDqKpStjhXnUndG-R4ujZirJbp_F5UhofE",
   authDomain: "dologaming-4278e.firebaseapp.com",
   projectId: "dologaming-4278e",
-  storageBucket: "dologaming-4278e.appspot.com",
+  storageBucket: "dologaming-4278e.firebasestorage.app",
   messagingSenderId: "954624715874",
   appId: "1:954624715874:web:cea8569c8d10990b9ef53b",
 };

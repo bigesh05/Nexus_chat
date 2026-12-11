@@ -558,7 +558,10 @@ export default function UserDashboard() {
       if (fileToSend) {
         const storage = getStorage();
         const storageRef = ref(storage, getChatImagePath(selectedCompanyId, user.uid, fileToSend.name));
-        await uploadBytes(storageRef, fileToSend, { contentType: fileToSend.type });
+        await uploadBytes(storageRef, fileToSend, {
+          contentType: fileToSend.type,
+          customMetadata: { companyId: selectedCompanyId, customerId: user.uid, uploadedBy: user.uid, senderRole: "user" },
+        });
         imageUrl = await getDownloadURL(storageRef);
       }
 

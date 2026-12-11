@@ -454,7 +454,10 @@ export default function AdminDashboard() {
       let imageUrl: string | null = null;
       if (fileToSend) {
         const storageRef = ref(getStorage(), getChatImagePath(companyId, selectedUserId, fileToSend.name));
-        await uploadBytes(storageRef, fileToSend, { contentType: fileToSend.type });
+        await uploadBytes(storageRef, fileToSend, {
+          contentType: fileToSend.type,
+          customMetadata: { companyId, customerId: selectedUserId, uploadedBy: user.uid, senderRole: "admin" },
+        });
         imageUrl = await getDownloadURL(storageRef);
       }
 
