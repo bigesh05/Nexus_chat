@@ -4,6 +4,20 @@ Customer-support chat built with Next.js and Firebase. Customers sign up, ask to
 join a company by its company ID, and once a company admin approves them they can
 chat with that company's support team (text and images).
 
+Live site: https://nexus-chat-tan.vercel.app
+
+## Company registration requests
+
+The "Contact for Company Setup" page (`/contact`) sends each request to
+Formspree (form `mdaypkjw`, set in `app/contact/page.tsx`). Formspree emails it
+to the address on that Formspree account, and every request is also listed in
+the Formspree dashboard at https://formspree.io under that form. Nothing is
+saved in Firestore. Each request includes: company name, requested company ID,
+contact name, contact email, team size and message.
+
+To approve a request, set the company up by hand (see "Adding a company or an
+admin" below).
+
 ## Run it locally
 
 ```bash
