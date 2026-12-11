@@ -2,12 +2,11 @@ import { deleteField, doc, getDoc, updateDoc } from "firebase/firestore";
 import { deleteToken, getToken } from "firebase/messaging";
 import { db, getMessagingIfSupported } from "./firebase";
 import { isPushOptedOut, setPushOptedOut } from "./preferences";
+import { SERVICE_WORKER_URL } from "./sw";
 
 // Public Web Push key from Firebase console > Project settings > Cloud Messaging.
 const VAPID_KEY = "BEPURQ5xBmuTSDkjWSaPX7M9O0-A0PHzksQHnjQLPAL4DOmVtcxYTQqEQcU8EN6XAhFiBz3sr8mJjITiNkaaOJk";
 
-// The one service worker for the whole app: push messages and the installable app.
-export const SERVICE_WORKER_URL = "/firebase-messaging-sw.js";
 
 export type PushState = "unsupported" | "blocked" | "off" | "on";
 

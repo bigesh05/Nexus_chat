@@ -496,6 +496,7 @@ export default function UserDashboard() {
       setSelectedCompanyId(companyId);
       setCompanyIdInput("");
       setJoinSuccess(`Request sent to ${company.name}. An admin needs to approve it before chat opens.`);
+      setTimeout(() => setJoinSuccess(""), 8000);
     } catch (error) {
       setJoinError(error instanceof Error ? error.message : "Unable to send join request.");
     } finally {
@@ -578,6 +579,10 @@ export default function UserDashboard() {
 
     const trimmedMessage = newMessage.trim();
     const fileToSend = imageFile;
+    // Clear the composer right away so the next message can be typed (or an image
+    // picked) while this one uploads; it is put back if sending fails.
+    setNewMessage("");
+    setImageFile(null);
     const typingRef = getTypingRef(db, selectedCompanyId, user.uid, "user");
 
     try {
@@ -609,9 +614,6 @@ export default function UserDashboard() {
         }
       );
 
-      // The message is saved: clear the box now so a retry can't send it twice.
-      setNewMessage("");
-      setImageFile(null);
 
       await setDoc(getConversationRef(db, selectedCompanyId, user.uid), {
         companyId: selectedCompanyId,
@@ -627,6 +629,8 @@ export default function UserDashboard() {
     } catch (error) {
       console.error("Send failed:", error);
       setSendError("Your message wasn't sent. Check your connection and try again.");
+      setNewMessage((current) => current || trimmedMessage);
+      setImageFile((current) => current ?? fileToSend);
     } finally {
       isSendingRef.current = false;
       setIsSending(false);

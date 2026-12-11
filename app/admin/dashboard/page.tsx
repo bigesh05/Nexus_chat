@@ -538,6 +538,11 @@ export default function AdminDashboard() {
     const trimmedMessage = newMessage.trim();
     const senderLabel = myDisplayName || user.email || `${companyName} support`;
     const fileToSend = imageFile;
+    const chatUserId = selectedUserId;
+    // Clear the composer right away so the next message can be typed (or an image
+    // picked) while this one uploads; it is put back if sending fails.
+    setNewMessage("");
+    setAttachment(null);
 
     try {
       isTypingRef.current = false;
@@ -570,9 +575,6 @@ export default function AdminDashboard() {
         }
       );
 
-      // The message is saved: clear the box now so a retry can't send it twice.
-      setNewMessage("");
-      setAttachment(null);
 
       await setDoc(getConversationRef(db, companyId, selectedUserId), {
         companyId,
@@ -588,6 +590,8 @@ export default function AdminDashboard() {
     } catch (error) {
       console.error("Send failed:", error);
       setSendError("Your message wasn't sent. Check your connection and try again.");
+      setNewMessage((current) => current || trimmedMessage);
+      if (fileToSend) setAttachment((current) => current ?? { file: fileToSend, userId: chatUserId });
     } finally {
       isSendingRef.current = false;
       setIsSending(false);
