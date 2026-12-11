@@ -1,0 +1,37 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function userDoc() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isCompanyAdmin(companyId) {
+      return request.auth != null &&
+        userDoc().get('role', '') == 'admin' &&
+        userDoc().get('companyId', '') == companyId;
+    }
+
+    function isImageUnder5MB() {
+      return request.resource.contentType.matches('image/.*') &&
+        request.resource.size < 5 * 1024 * 1024;
+    }
+
+    // Chat images: company_chat_images/{companyId}/{userId}/{file}
+    // {userId} is always the customer whose conversation the image belongs to.
+    match /company_chat_images/{companyId}/{userId}/{fileName} {
+      allow read: if (request.auth != null && request.auth.uid == userId) ||
+        isCompanyAdmin(companyId);
+
+      allow create: if isImageUnder5MB() &&
+        ((request.auth != null && request.auth.uid == userId) || isCompanyAdmin(companyId));
+
+      allow update, delete: if false;
+    }
+
+    // Everything else is closed.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

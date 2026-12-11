@@ -2,10 +2,9 @@
 
 import Image from "next/image";
 import type { User } from "firebase/auth";
-import { getToken } from "firebase/messaging";
-import { messaging } from "../lib/firebase";
 import { useEffect, useRef, useState } from "react";
 import { db, getFirebaseAuth } from "../lib/firebase";
+import { registerPushToken } from "../lib/push";
 import { useRouter } from "next/navigation";
 import {
   addDoc,
@@ -18,7 +17,6 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  updateDoc,
   where,
 } from "firebase/firestore";
 import { onAuthStateChanged, signOut } from "firebase/auth";
@@ -34,6 +32,8 @@ import {
   getMembershipRef,
   getMessagesCollection,
   getTypingRef,
+  getChatImagePath,
+  MAX_IMAGE_BYTES,
   getUserMembershipRef,
 } from "../lib/company-chat";
 
@@ -70,6 +70,8 @@ export default function UserDashboard() {
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
   const [newMessage, setNewMessage] = useState("");
   const [imageFile, setImageFile] = useState<File | null>(null);
+  const [isSending, setIsSending] = useState(false);
+  const [sendError, setSendError] = useState("");
   const [isTyping, setIsTyping] = useState(false);
   const [activeCompanyAdmins, setActiveCompanyAdmins] = useState<AppUserProfile[]>([]);
   const [conversationMap, setConversationMap] = useState<Record<string, ConversationRecord>>({});
@@ -79,6 +81,7 @@ export default function UserDashboard() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const isTypingRef = useRef(false);
+  const isSendingRef = useRef(false);
   const initializedMessageStreamRef = useRef<Set<string>>(new Set());
   const hasInteractedRef = useRef(false);
 
@@ -421,12 +424,17 @@ export default function UserDashboard() {
 
     const file = files[0];
     if (!file.type.startsWith("image/")) {
-      setJoinError("Only image attachments are allowed.");
+      setSendError("Only image attachments are allowed.");
+      return;
+    }
+
+    if (file.size >= MAX_IMAGE_BYTES) {
+      setSendError("Images must be smaller than 5 MB.");
       return;
     }
 
     setImageFile(file);
-    setJoinError("");
+    setSendError("");
   };
 
   const handleJoinCompany = async (event: React.FormEvent) => {
@@ -528,76 +536,76 @@ export default function UserDashboard() {
   const sendMessage = async () => {
     if (!user || !auth || !selectedCompanyId || !canChat) return;
     if (!newMessage.trim() && !imageFile) return;
+    // Ignore a second Enter or click while the first send is still running.
+    if (isSendingRef.current) return;
 
-    let imageUrl: string | null = null;
+    isSendingRef.current = true;
+    setIsSending(true);
+    setSendError("");
+
     const trimmedMessage = newMessage.trim();
+    const fileToSend = imageFile;
     const typingRef = isLegacyDologamingChat
       ? doc(db, "chats", user.uid, "typing", "user")
       : getTypingRef(db, selectedCompanyId, user.uid, "user");
 
-    isTypingRef.current = false;
-    await setDoc(typingRef, { isTyping: false }, { merge: true });
+    try {
+      isTypingRef.current = false;
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      void setDoc(typingRef, { isTyping: false }, { merge: true }).catch(() => undefined);
 
-    if (imageFile) {
-      const storage = getStorage();
-      const storageRef = ref(
-        storage,
-        `company_chat_images/${selectedCompanyId}/${user.uid}/${Date.now()}_${imageFile.name}`
-      );
-      await uploadBytes(storageRef, imageFile);
-      imageUrl = await getDownloadURL(storageRef);
-      setImageFile(null);
-    }
-
-    await addDoc(
-      isLegacyDologamingChat
-        ? collection(db, "chats", user.uid, "messages")
-        : getMessagesCollection(db, selectedCompanyId, user.uid),
-      {
-      text: trimmedMessage,
-      senderId: user.uid,
-      senderRole: "user",
-      senderLabel: user.email ?? "Customer",
-      createdAt: serverTimestamp(),
-      seen: false,
-      imageUrl,
+      let imageUrl: string | null = null;
+      if (fileToSend) {
+        const storage = getStorage();
+        const storageRef = ref(storage, getChatImagePath(selectedCompanyId, user.uid, fileToSend.name));
+        await uploadBytes(storageRef, fileToSend, { contentType: fileToSend.type });
+        imageUrl = await getDownloadURL(storageRef);
       }
-    );
 
-    if (!isLegacyDologamingChat) {
-      await setDoc(getConversationRef(db, selectedCompanyId, user.uid), {
-        companyId: selectedCompanyId,
-        companyName: activeCompanyName,
-        userId: user.uid,
-        userEmail: user.email ?? "Unknown user",
-        lastMessageAt: serverTimestamp(),
-        lastMessageText: trimmedMessage || "Sent an image",
-        lastSenderRole: "user",
-        unreadForAdmin: increment(1),
-        unreadForUser: 0,
-      }, { merge: true });
+      await addDoc(
+        isLegacyDologamingChat
+          ? collection(db, "chats", user.uid, "messages")
+          : getMessagesCollection(db, selectedCompanyId, user.uid),
+        {
+          text: trimmedMessage,
+          senderId: user.uid,
+          senderRole: "user",
+          senderLabel: user.email ?? "Customer",
+          createdAt: serverTimestamp(),
+          seen: false,
+          imageUrl,
+        }
+      );
+
+      // The message is saved: clear the box now so a retry can't send it twice.
+      setNewMessage("");
+      setImageFile(null);
+
+      if (!isLegacyDologamingChat) {
+        await setDoc(getConversationRef(db, selectedCompanyId, user.uid), {
+          companyId: selectedCompanyId,
+          companyName: activeCompanyName,
+          userId: user.uid,
+          userEmail: user.email ?? "Unknown user",
+          lastMessageAt: serverTimestamp(),
+          lastMessageText: trimmedMessage || "Sent an image",
+          lastSenderRole: "user",
+          unreadForAdmin: increment(1),
+          unreadForUser: 0,
+        }, { merge: true }).catch((error) => console.warn("Conversation update failed:", error));
+      }
+    } catch (error) {
+      console.error("Send failed:", error);
+      setSendError("Your message wasn't sent. Check your connection and try again.");
+    } finally {
+      isSendingRef.current = false;
+      setIsSending(false);
     }
-
-    setNewMessage("");
   };
 
   useEffect(() => {
-    const setupNotifications = async () => {
-      if (!messaging || !user) return;
-
-      try {
-        const permission = await Notification.requestPermission();
-        if (permission !== "granted") return;
-
-        const token = await getToken(messaging, {
-          vapidKey: "BEPURQ5xBmuTSDkjWSaPX7M9O0-A0PHzksQHnjQLPAL4DOmVtcxYTQqEQcU8EN6XAhFiBz3sr8mJjITiNkaaOJk",
-        });
-
-        await updateDoc(doc(db, "users", user.uid), { fcmToken: token });
-      } catch {}
-    };
-
-    void setupNotifications();
+    if (!user) return;
+    void registerPushToken(user.uid);
   }, [user]);
 
   if (!user) {
@@ -848,7 +856,10 @@ export default function UserDashboard() {
                   accept="image/*"
                   id="fileInput"
                   className="hidden"
-                  onChange={(event) => handleFileUpload(event.target.files)}
+                  onChange={(event) => {
+                    handleFileUpload(event.target.files);
+                    event.target.value = "";
+                  }}
                 />
 
                 <button
@@ -864,12 +875,15 @@ export default function UserDashboard() {
                   onChange={(event) => void handleTyping(event.target.value)}
                   placeholder={`Type a message to ${activeCompanyName}...`}
                   className="flex-1 bg-transparent px-3 py-3 focus:outline-none text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 text-sm"
-                  onKeyDown={(event) => event.key === "Enter" && void sendMessage()}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.nativeEvent.isComposing) void sendMessage();
+                  }}
                 />
 
                 <button
                   onClick={() => void sendMessage()}
-                  disabled={!newMessage.trim() && !imageFile}
+                  disabled={isSending || (!newMessage.trim() && !imageFile)}
+                  aria-label={isSending ? "Sending" : "Send message"}
                   className="p-3 bg-indigo-500 text-white rounded-full hover:bg-indigo-600 transition disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
                 >
                   <svg className="w-5 h-5 rotate-90" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19V6m0 0l-5 5m5-5l5 5" /></svg>
@@ -880,6 +894,12 @@ export default function UserDashboard() {
                 <div className="mt-2 text-xs text-indigo-600 dark:text-indigo-400 px-4">
                   Attached: {imageFile.name}
                 </div>
+              )}
+
+              {sendError && (
+                <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400 px-4">
+                  {sendError}
+                </p>
               )}
             </div>
           </>

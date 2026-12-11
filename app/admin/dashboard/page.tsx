@@ -4,6 +4,7 @@ import Image from "next/image";
 import type { User } from "firebase/auth";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { db, getFirebaseAuth } from "../../lib/firebase";
+import { registerPushToken } from "../../lib/push";
 import { useRouter } from "next/navigation";
 import {
   addDoc,
@@ -19,6 +20,7 @@ import {
   where,
 } from "firebase/firestore";
 import { onAuthStateChanged, signOut } from "firebase/auth";
+import { getDownloadURL, getStorage, ref, uploadBytes } from "firebase/storage";
 import {
   type AppUserProfile,
   type ChatMessageRecord,
@@ -29,6 +31,8 @@ import {
   getMessagesCollection,
   getTypingRef,
   getUserMembershipRef,
+  getChatImagePath,
+  MAX_IMAGE_BYTES,
 } from "../../lib/company-chat";
 
 const LEGACY_COMPANY_ID = "dologaming";
@@ -51,6 +55,10 @@ export default function AdminDashboard() {
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
   const [newMessage, setNewMessage] = useState("");
+  const [isSending, setIsSending] = useState(false);
+  // An attached image belongs to the chat it was picked in, so switching chats can't send it to the wrong customer.
+  const [attachment, setAttachment] = useState<{ file: File; userId: string } | null>(null);
+  const [sendError, setSendError] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isUserTyping, setIsUserTyping] = useState(false);
@@ -61,6 +69,7 @@ export default function AdminDashboard() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const isTypingRef = useRef(false);
+  const isSendingRef = useRef(false);
 
   const companyId = adminProfile?.companyId ?? "";
   const companyName = adminProfile?.companyName ?? companyId;
@@ -102,6 +111,7 @@ export default function AdminDashboard() {
     });
 
   const activeConversation = selectedUserId ? conversationMap[selectedUserId] : undefined;
+  const imageFile = attachment && attachment.userId === selectedUserId ? attachment.file : null;
 
   useEffect(() => {
     if (!auth) return;
@@ -394,47 +404,99 @@ export default function AdminDashboard() {
     }, 1500);
   };
 
+  // Let this admin get a push notification when a customer writes.
+  useEffect(() => {
+    if (!user || !adminProfile) return;
+    void registerPushToken(user.uid);
+  }, [adminProfile, user]);
+
+  const handleFileUpload = (files: FileList | null) => {
+    if (!files?.length) return;
+
+    const file = files[0];
+    if (!file.type.startsWith("image/")) {
+      setSendError("Only image attachments are allowed.");
+      return;
+    }
+
+    if (file.size >= MAX_IMAGE_BYTES) {
+      setSendError("Images must be smaller than 5 MB.");
+      return;
+    }
+
+    if (!selectedUserId) return;
+    setAttachment({ file, userId: selectedUserId });
+    setSendError("");
+  };
+
   const sendMessage = async () => {
-    if (!companyId || !selectedUserId || !user || !newMessage.trim()) return;
+    if (!companyId || !selectedUserId || !user) return;
+    if (!newMessage.trim() && !imageFile) return;
+    // Ignore a second Enter or click while the first send is still running.
+    if (isSendingRef.current) return;
+
+    isSendingRef.current = true;
+    setIsSending(true);
+    setSendError("");
 
     const trimmedMessage = newMessage.trim();
     const senderLabel = adminProfile?.displayName || user.email || `${companyName} support`;
+    const fileToSend = imageFile;
 
-    isTypingRef.current = false;
-    await setDoc(isLegacySelectedUser ? doc(db, "chats", selectedUserId, "typing", "admin") : getTypingRef(db, companyId, selectedUserId, "admin"), {
-      isTyping: false,
-      senderLabel,
-    }, { merge: true });
+    try {
+      isTypingRef.current = false;
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      void setDoc(isLegacySelectedUser ? doc(db, "chats", selectedUserId, "typing", "admin") : getTypingRef(db, companyId, selectedUserId, "admin"), {
+        isTyping: false,
+        senderLabel,
+      }, { merge: true }).catch(() => undefined);
 
-    await addDoc(
-      isLegacySelectedUser
-        ? collection(db, "chats", selectedUserId, "messages")
-        : getMessagesCollection(db, companyId, selectedUserId),
-      {
-      text: trimmedMessage,
-      senderId: user.uid,
-      senderRole: "admin",
-      senderLabel,
-      createdAt: serverTimestamp(),
-      seen: false,
+      let imageUrl: string | null = null;
+      if (fileToSend) {
+        const storageRef = ref(getStorage(), getChatImagePath(companyId, selectedUserId, fileToSend.name));
+        await uploadBytes(storageRef, fileToSend, { contentType: fileToSend.type });
+        imageUrl = await getDownloadURL(storageRef);
       }
-    );
 
-    if (!isLegacySelectedUser) {
-      await setDoc(getConversationRef(db, companyId, selectedUserId), {
-        companyId,
-        companyName,
-        userId: selectedUserId,
-        userEmail: companyUsers.find((member) => member.userId === selectedUserId)?.userEmail ?? "Unknown user",
-        lastMessageAt: serverTimestamp(),
-        lastMessageText: trimmedMessage,
-        lastSenderRole: "admin",
-        unreadForAdmin: 0,
-        unreadForUser: increment(1),
-      }, { merge: true });
+      await addDoc(
+        isLegacySelectedUser
+          ? collection(db, "chats", selectedUserId, "messages")
+          : getMessagesCollection(db, companyId, selectedUserId),
+        {
+          text: trimmedMessage,
+          senderId: user.uid,
+          senderRole: "admin",
+          senderLabel,
+          createdAt: serverTimestamp(),
+          seen: false,
+          imageUrl,
+        }
+      );
+
+      // The message is saved: clear the box now so a retry can't send it twice.
+      setNewMessage("");
+      setAttachment(null);
+
+      if (!isLegacySelectedUser) {
+        await setDoc(getConversationRef(db, companyId, selectedUserId), {
+          companyId,
+          companyName,
+          userId: selectedUserId,
+          userEmail: companyUsers.find((member) => member.userId === selectedUserId)?.userEmail ?? "Unknown user",
+          lastMessageAt: serverTimestamp(),
+          lastMessageText: trimmedMessage || "Sent an image",
+          lastSenderRole: "admin",
+          unreadForAdmin: 0,
+          unreadForUser: increment(1),
+        }, { merge: true }).catch((error) => console.warn("Conversation update failed:", error));
+      }
+    } catch (error) {
+      console.error("Send failed:", error);
+      setSendError("Your message wasn't sent. Check your connection and try again.");
+    } finally {
+      isSendingRef.current = false;
+      setIsSending(false);
     }
-
-    setNewMessage("");
   };
 
   if (!isAdminReady) {
@@ -638,7 +700,7 @@ export default function AdminDashboard() {
                       {message.imageUrl && (
                         <Image
                           src={message.imageUrl}
-                          alt="Customer attachment"
+                          alt="Image attachment"
                           width={1200}
                           height={900}
                           unoptimized
@@ -671,20 +733,54 @@ export default function AdminDashboard() {
             <div className="p-6 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-t border-gray-200 dark:border-slate-800 shadow-lg z-10">
               <div className="max-w-full mx-auto flex items-end gap-2 bg-gray-100 dark:bg-slate-800 p-1.5 rounded-3xl border border-gray-200 dark:border-slate-700 focus-within:ring-2 focus-within:ring-indigo-500/50 transition-all">
                 <input
+                  type="file"
+                  accept="image/*"
+                  id="adminFileInput"
+                  className="hidden"
+                  onChange={(event) => {
+                    handleFileUpload(event.target.files);
+                    event.target.value = "";
+                  }}
+                />
+
+                <button
+                  onClick={() => document.getElementById("adminFileInput")?.click()}
+                  className="p-3 text-gray-500 hover:text-indigo-500 transition-colors rounded-full hover:bg-gray-200 dark:hover:bg-slate-700"
+                  aria-label="Attach image"
+                >
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
+                </button>
+
+                <input
                   value={newMessage}
                   onChange={(event) => void handleAdminTyping(event.target.value)}
                   placeholder={`Type a message from ${companyName} support...`}
                   className="flex-1 bg-transparent px-4 py-3 focus:outline-none text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 text-sm"
-                  onKeyDown={(event) => event.key === "Enter" && void sendMessage()}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.nativeEvent.isComposing) void sendMessage();
+                  }}
                 />
                 <button
                   onClick={() => void sendMessage()}
-                  disabled={!newMessage.trim()}
+                  disabled={isSending || (!newMessage.trim() && !imageFile)}
+                  aria-label={isSending ? "Sending" : "Send message"}
                   className="p-3 bg-indigo-600 text-white rounded-full hover:bg-indigo-700 transition disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
                 >
                   <svg className="w-5 h-5 rotate-90" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19V6m0 0l-5 5m5-5l5 5" /></svg>
                 </button>
               </div>
+
+              {imageFile && (
+                <div className="mt-2 text-xs text-indigo-600 dark:text-indigo-400 px-4">
+                  Attached: {imageFile.name}
+                </div>
+              )}
+
+              {sendError && (
+                <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400 px-4">
+                  {sendError}
+                </p>
+              )}
             </div>
           </>
         )}

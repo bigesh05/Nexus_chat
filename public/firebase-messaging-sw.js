@@ -11,8 +11,21 @@ firebase.initializeApp({
 
 const messaging = firebase.messaging();
 
+// Messages that include a "notification" block are shown by Firebase itself.
+// Only data-only messages need to be shown here, otherwise they would appear twice.
 messaging.onBackgroundMessage((payload) => {
-  self.registration.showNotification(payload.notification.title, {
-    body: payload.notification.body,
+  if (payload.notification) return;
+
+  const data = payload.data || {};
+  self.registration.showNotification(data.title || "New message", {
+    body: data.body || "",
+    icon: "/icon.svg",
+    data: { link: data.link || "/" },
   });
+});
+
+self.addEventListener("notificationclick", (event) => {
+  const link = (event.notification.data && event.notification.data.link) || "/";
+  event.notification.close();
+  event.waitUntil(clients.openWindow(link));
 });

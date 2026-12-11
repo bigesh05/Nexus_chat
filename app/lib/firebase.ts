@@ -2,7 +2,7 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth, type Auth } from "firebase/auth";
 import { getFirestore } from "firebase/firestore";
-import { getMessaging } from "firebase/messaging";
+import { getMessaging, isSupported, type Messaging } from "firebase/messaging";
 
 // Firebase configuration (client-safe)
 const firebaseConfig = {
@@ -26,5 +26,16 @@ export const getFirebaseAuth = (): Auth | null => {
   return getAuth(app);
 };
 
-export const messaging =
-  typeof window !== "undefined" ? getMessaging() : null;
+// Push messaging is not available in every browser (for example some Safari
+// versions and in-app browsers). Check support first so the app never crashes.
+let messagingPromise: Promise<Messaging | null> | null = null;
+
+export const getMessagingIfSupported = (): Promise<Messaging | null> => {
+  if (typeof window === "undefined") return Promise.resolve(null);
+
+  messagingPromise ??= isSupported()
+    .then((supported) => (supported ? getMessaging(app) : null))
+    .catch(() => null);
+
+  return messagingPromise;
+};
