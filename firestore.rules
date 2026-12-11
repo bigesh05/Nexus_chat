@@ -1,0 +1,167 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function isAdmin() {
+      return signedIn() &&
+        exists(userPath(request.auth.uid)) &&
+        get(userPath(request.auth.uid)).data.get('role', '') == 'admin';
+    }
+
+    function isCompanyAdmin(companyId) {
+      return isAdmin() &&
+        get(userPath(request.auth.uid)).data.get('companyId', '') == companyId;
+    }
+
+    function companyMembershipPath(companyId, userId) {
+      return /databases/$(database)/documents/companies/$(companyId)/memberships/$(userId);
+    }
+
+    function isApprovedMember(companyId, userId) {
+      return exists(companyMembershipPath(companyId, userId)) &&
+        get(companyMembershipPath(companyId, userId)).data.status == 'approved';
+    }
+
+    // Customer of this company talking about their own conversation, once approved.
+    function isApprovedSelf(companyId, userId) {
+      return isSelf(userId) && isApprovedMember(companyId, userId);
+    }
+
+    // Fields only an admin (in the Firebase console) may set on a user profile.
+    function protectedUserFieldsUnchanged() {
+      return request.resource.data.get('role', null) == resource.data.get('role', null) &&
+        request.resource.data.get('companyId', null) == resource.data.get('companyId', null);
+    }
+
+    function onlyChanges(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    // ---------- users ----------
+    match /users/{userId} {
+      // Own profile, any admin, or a customer looking up admins (online status).
+      allow read: if isSelf(userId) || isAdmin() ||
+        (signedIn() && resource.data.get('role', '') == 'admin');
+
+      // New accounts are always customers with no company.
+      allow create: if isSelf(userId) &&
+        request.resource.data.get('role', '') == 'user' &&
+        !('companyId' in request.resource.data);
+
+      // Users may update their own profile, but never their role or company.
+      allow update: if isSelf(userId) && protectedUserFieldsUnchanged();
+
+      allow delete: if false;
+
+      // The customer's copy of each join request.
+      match /memberships/{companyId} {
+        allow read: if isSelf(userId) || isCompanyAdmin(companyId);
+
+        allow create, update: if isCompanyAdmin(companyId) ||
+          (isSelf(userId) &&
+            request.resource.data.userId == userId &&
+            request.resource.data.companyId == companyId &&
+            (request.resource.data.status == 'pending' ||
+              request.resource.data.status == get(companyMembershipPath(companyId, userId)).data.status));
+
+        allow delete: if false;
+      }
+    }
+
+    // ---------- companies ----------
+    match /companies/{companyId} {
+      // Customers need to look a company up by its ID to join it.
+      allow read: if signedIn();
+      // Companies are created in the Firebase console only.
+      allow write: if false;
+
+      // The company's copy of each join request.
+      match /memberships/{userId} {
+        allow read: if isSelf(userId) || isCompanyAdmin(companyId);
+
+        allow create: if isSelf(userId) &&
+          request.resource.data.status == 'pending' &&
+          request.resource.data.userId == userId &&
+          request.resource.data.companyId == companyId;
+
+        // Only the company's admin can approve (or otherwise change) a request.
+        allow update: if isCompanyAdmin(companyId) &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.companyId == resource.data.companyId;
+
+        allow delete: if isCompanyAdmin(companyId);
+      }
+
+      match /conversations/{userId} {
+        allow read, create, update: if isApprovedSelf(companyId, userId) || isCompanyAdmin(companyId);
+        allow delete: if false;
+
+        match /messages/{messageId} {
+          allow read: if isApprovedSelf(companyId, userId) || isCompanyAdmin(companyId);
+
+          allow create: if
+            (isApprovedSelf(companyId, userId) &&
+              request.resource.data.senderId == request.auth.uid &&
+              request.resource.data.senderRole == 'user') ||
+            (isCompanyAdmin(companyId) &&
+              request.resource.data.senderId == request.auth.uid &&
+              request.resource.data.senderRole == 'admin');
+
+          // Marking a message as read is the only allowed edit.
+          allow update: if (isApprovedSelf(companyId, userId) || isCompanyAdmin(companyId)) &&
+            onlyChanges(['seen']);
+
+          allow delete: if false;
+        }
+
+        match /typing/{actor} {
+          allow read: if isApprovedSelf(companyId, userId) || isCompanyAdmin(companyId);
+          allow write: if (isApprovedSelf(companyId, userId) && actor == 'user') ||
+            (isCompanyAdmin(companyId) && actor == 'admin');
+        }
+      }
+    }
+
+    // ---------- legacy Dologaming chats (before companies existed) ----------
+    function isDologamingAdmin() {
+      return isCompanyAdmin('dologaming');
+    }
+
+    match /chats/{userId} {
+      allow read, write: if isSelf(userId) || isDologamingAdmin();
+
+      match /messages/{messageId} {
+        allow read: if isSelf(userId) || isDologamingAdmin();
+
+        allow create: if
+          (isSelf(userId) &&
+            request.resource.data.senderId == request.auth.uid &&
+            request.resource.data.senderRole == 'user') ||
+          (isDologamingAdmin() &&
+            request.resource.data.senderId == request.auth.uid &&
+            request.resource.data.senderRole == 'admin');
+
+        allow update: if (isSelf(userId) || isDologamingAdmin()) && onlyChanges(['seen']);
+        allow delete: if false;
+      }
+
+      match /typing/{actor} {
+        allow read: if isSelf(userId) || isDologamingAdmin();
+        allow write: if (isSelf(userId) && actor == 'user') ||
+          (isDologamingAdmin() && actor == 'admin');
+      }
+    }
+  }
+}

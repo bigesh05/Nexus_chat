@@ -1,36 +1,99 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Nexus chat
 
-## Getting Started
+Customer-support chat built with Next.js and Firebase. Customers sign up, ask to
+join a company by its company ID, and once a company admin approves them they can
+chat with that company's support team (text and images).
 
-First, run the development server:
+## Run it locally
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open http://localhost:3000. The app talks to the live Firebase project
+`dologaming-4278e` (default Firestore database), configured in `app/lib/firebase.ts`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Pages
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Page | Who | What |
+| --- | --- | --- |
+| `/signup`, `/login` | Customers | Create an account or sign in |
+| `/dashboard` | Customers | Join companies, chat with each company |
+| `/admin` | Admins | Admin sign-in |
+| `/admin/dashboard` | Admins | Approve join requests, answer chats |
 
-## Learn More
+## How data is stored
 
-To learn more about Next.js, take a look at the following resources:
+- `users/{uid}`: profile (email, role `user` or `admin`, online status). Admins also
+  have `companyId` and `companyName`.
+- `users/{uid}/memberships/{companyId}`: the customer's copy of each join request.
+- `companies/{companyId}`: a company (name).
+  - `memberships/{uid}`: the company's copy of each join request (`pending` or `approved`).
+  - `conversations/{uid}`: one customer's chat with the company (last message, unread counts).
+    - `messages/{id}`: chat messages.
+    - `typing/{admin|user}`: typing indicators.
+- `chats/{uid}`: older Dologaming chats from before companies existed.
+- Storage `company_chat_images/{companyId}/{uid}/...`: images sent in chats.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Adding a company or an admin
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+There is no screen for this yet. In the Firebase console:
 
-## Deploy on Vercel
+1. Create `companies/{companyId}` with a `name` field. The document ID is the
+   company ID customers type in to join.
+2. Have the admin sign up normally, then edit their `users/{uid}` document: set
+   `role` to `admin`, and `companyId` and `companyName` to the company's values.
+   Users can't change these fields themselves; the security rules block it.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Security rules
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Firestore and Storage rules live in `firestore.rules` and `storage.rules`. Deploy
+them with the Firebase CLI:
+
+```bash
+npx firebase-tools login
+npx firebase-tools deploy --only firestore:rules,storage
+```
+
+The first Storage deploy asks to let Storage rules read Firestore (they check
+whether someone is a company admin). Answer yes.
+
+## Push notifications
+
+The app saves each browser's push token on `users/{uid}.fcmToken` (customers and
+admins). The Cloud Function in `functions/` sends the notification:
+
+- a customer writes: every admin of that company gets a push
+- an admin writes: the customer gets a push
+
+Cloud Functions need the Firebase **Blaze** (pay as you go) plan. Deploy with:
+
+```bash
+cd functions && npm install && cd ..
+npx firebase-tools deploy --only functions
+```
+
+Optionally set `APP_URL` (for example `https://your-domain.com`) in
+`functions/.env` so tapping a notification opens the app.
+
+## Old Dologaming chats
+
+Customers from before companies existed have their chat in `chats/{uid}`.
+`functions/scripts/migrate-legacy-chats.js` copies them into
+`companies/dologaming/...` (it never deletes the originals):
+
+```bash
+cd functions
+gcloud auth application-default login
+node scripts/migrate-legacy-chats.js          # dry run, changes nothing
+node scripts/migrate-legacy-chats.js --apply  # copy
+```
+
+After the copy, the special `dologaming` code paths in both dashboards can be
+removed.
+
+## Deploy the app
+
+The app is a standard Next.js app (for example on Vercel). Run `npm run build`
+first to check it builds.

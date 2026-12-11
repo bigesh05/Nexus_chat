@@ -42,3 +42,8 @@ next-env.d.ts
 
 # .gitignore
 .env.local
+# firebase
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+functions/node_modules/

@@ -1,6 +1,13 @@
 import type { Firestore, Timestamp } from "firebase/firestore";
 import { collection, doc } from "firebase/firestore";
 
+// Must match the limit in storage.rules.
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
+// Storage path for an image in one customer's conversation with a company.
+export const getChatImagePath = (companyId: string, userId: string, fileName: string) =>
+  `company_chat_images/${companyId}/${userId}/${Date.now()}_${fileName.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+
 export type MembershipStatus = "pending" | "approved";
 
 export type AppUserProfile = {
