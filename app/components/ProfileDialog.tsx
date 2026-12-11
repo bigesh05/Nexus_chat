@@ -6,8 +6,10 @@ import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from "firebase/firest
 import { useEffect, useState } from "react";
 import { db, getFirebaseAuth } from "../lib/firebase";
 import { type AppUserProfile, type CompanyRecord, getCompanyRef } from "../lib/company-chat";
+import SettingsPanel from "./SettingsPanel";
+import TeamPanel from "./TeamPanel";
 
-type Tab = "personal" | "company";
+type Tab = "personal" | "company" | "team" | "settings";
 
 type Props = {
   user: User;
@@ -16,6 +18,8 @@ type Props = {
   companyId?: string;
   onClose: () => void;
 };
+
+const tabLabels: Record<Tab, string> = { personal: "My details", company: "Company", team: "Team", settings: "Settings" };
 
 const MAX = { displayName: 60, phone: 30, about: 300, name: 80, description: 500, website: 200, supportEmail: 120 };
 
@@ -255,9 +259,8 @@ export default function ProfileDialog({ user, role, companyId, onClose }: Props)
           </button>
         </div>
 
-        {isAdmin && (
-          <div className="flex gap-1 px-6 pt-4" role="tablist">
-            {(["personal", "company"] as const).map((value) => (
+        <div className="flex gap-1 px-6 pt-4 overflow-x-auto" role="tablist">
+            {(isAdmin ? (["personal", "company", "team", "settings"] as const) : (["personal", "settings"] as const)).map((value) => (
               <button
                 key={value}
                 type="button"
@@ -270,11 +273,10 @@ export default function ProfileDialog({ user, role, companyId, onClose }: Props)
                     : "text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-slate-800"
                 }`}
               >
-                {value === "personal" ? "My details" : "Company"}
+                {tabLabels[value]}
               </button>
             ))}
-          </div>
-        )}
+        </div>
 
         {tab === "personal" ? (
           <form onSubmit={saveProfile} className="px-6 py-5 space-y-4">
@@ -337,6 +339,10 @@ export default function ProfileDialog({ user, role, companyId, onClose }: Props)
             </div>
             {statusLine(resetStatus)}
           </form>
+        ) : tab === "team" && companyId ? (
+          <TeamPanel user={user} companyId={companyId} />
+        ) : tab === "settings" ? (
+          <SettingsPanel userId={user.uid} />
         ) : (
           <form onSubmit={saveCompany} className="px-6 py-5 space-y-4">
             <Field label="Company ID" hint="Customers type this ID to join. It can't be changed.">

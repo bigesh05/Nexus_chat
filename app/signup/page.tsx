@@ -6,6 +6,7 @@ import { createUserWithEmailAndPassword } from "firebase/auth";
 import { doc, setDoc, serverTimestamp } from "firebase/firestore";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { getNextPath } from "../lib/next-path";
 
 
 export default function SignupPage() {
@@ -39,7 +40,7 @@ export default function SignupPage() {
         createdAt: serverTimestamp(),
       });
 
-      router.push("/dashboard");
+      router.push(getNextPath());
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to create your account.");
     }
@@ -113,7 +114,12 @@ export default function SignupPage() {
           
           <p className="mt-6 text-center text-sm text-gray-600 dark:text-gray-400">
             Already have an account?{" "}
-            <Link href="/login" className="text-blue-600 dark:text-blue-400 font-medium hover:underline">
+            <Link href="/login" onClick={(event) => {
+              // Keep an invite link (?next=...) when switching between sign-in and sign-up.
+              if (!window.location.search) return;
+              event.preventDefault();
+              router.push(`/login${window.location.search}`);
+            }} className="text-blue-600 dark:text-blue-400 font-medium hover:underline">
               Log in
             </Link>
           </p>

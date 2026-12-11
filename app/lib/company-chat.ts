@@ -8,7 +8,9 @@ export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const getChatImagePath = (companyId: string, userId: string, fileName: string) =>
   `company_chat_images/${companyId}/${userId}/${Date.now()}_${fileName.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
 
-export type MembershipStatus = "pending" | "approved";
+// declined / removed only ever appear on the customer's own copy (users/{uid}/memberships);
+// the company's copy is deleted at the same time.
+export type MembershipStatus = "pending" | "approved" | "declined" | "removed";
 
 export type AppUserProfile = {
   email?: string | null;

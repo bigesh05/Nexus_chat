@@ -1,16 +1,21 @@
 "use client";
 
-import Image from "next/image";
 import type { User } from "firebase/auth";
 import { useEffect, useRef, useState } from "react";
 import { db, getFirebaseAuth } from "../../lib/firebase";
 import { registerPushToken } from "../../lib/push";
 import AccountFooter from "../../components/AccountFooter";
+import ChatComposer from "../../components/ChatComposer";
+import ChatMessages from "../../components/ChatMessages";
+import NotificationPrompt from "../../components/NotificationPrompt";
+import { formatListTime } from "../../lib/format";
+import { isSoundEnabled, useUnreadTitle } from "../../lib/preferences";
 import ProfileDialog from "../../components/ProfileDialog";
 import { useRouter } from "next/navigation";
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   increment,
@@ -72,8 +77,16 @@ export default function AdminDashboard() {
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [myProfile, setMyProfile] = useState<AppUserProfile | null>(null);
   const [company, setCompany] = useState<CompanyRecord | null>(null);
+  // Names and phone numbers of this company's customers, fetched once each.
+  const [customerProfiles, setCustomerProfiles] = useState<Record<string, AppUserProfile>>({});
+  const [confirmRemoveFor, setConfirmRemoveFor] = useState<string | null>(null);
+  const [actionError, setActionError] = useState("");
+  const [inviteCopied, setInviteCopied] = useState(false);
 
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const hasInteractedRef = useRef(false);
+  const lastUnreadTotalRef = useRef<number | null>(null);
+  const requestedProfilesRef = useRef<Set<string>>(new Set());
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const isTypingRef = useRef(false);
   const isSendingRef = useRef(false);
@@ -83,15 +96,22 @@ export default function AdminDashboard() {
   const myDisplayName = myProfile?.displayName ?? adminProfile?.displayName;
   const allApprovedMembers = approvedMembers;
 
+  const customerName = (member: { userId: string; userEmail: string }) =>
+    customerProfiles[member.userId]?.displayName || member.userEmail;
+
   const companyUsers: CompanyUserRow[] = allApprovedMembers
     .map((member) => ({
       ...member,
       conversation: conversationMap[member.userId],
     }))
-    .filter((member) =>
-      member.userEmail.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      member.userId.toLowerCase().includes(searchQuery.toLowerCase())
-    )
+    .filter((member) => {
+      const search = searchQuery.toLowerCase();
+      return (
+        member.userEmail.toLowerCase().includes(search) ||
+        (customerProfiles[member.userId]?.displayName ?? "").toLowerCase().includes(search) ||
+        member.userId.toLowerCase().includes(search)
+      );
+    })
     .sort((a, b) => {
       const timeA = a.conversation?.lastMessageAt?.seconds ?? 0;
       const timeB = b.conversation?.lastMessageAt?.seconds ?? 0;
@@ -99,6 +119,11 @@ export default function AdminDashboard() {
     });
 
   const activeConversation = selectedUserId ? conversationMap[selectedUserId] : undefined;
+  const unreadTotal = allApprovedMembers.reduce(
+    (total, member) => total + (conversationMap[member.userId]?.unreadForAdmin ?? 0),
+    0
+  );
+  useUnreadTitle(unreadTotal + pendingMembers.length, "Nexus Chat Admin");
   const imageFile = attachment && attachment.userId === selectedUserId ? attachment.file : null;
 
   useEffect(() => {
@@ -281,9 +306,51 @@ export default function AdminDashboard() {
     return () => unsubscribe();
   }, [selectedUserId]);
 
+  // Fetch each customer's profile once, for names in the list.
+  const memberIdsKey = [...allApprovedMembers, ...pendingMembers].map((member) => member.userId).join(",");
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
-  }, [messages]);
+    if (!memberIdsKey) return;
+    const missing = memberIdsKey.split(",").filter((id) => !requestedProfilesRef.current.has(id));
+    if (missing.length === 0) return;
+    missing.forEach((id) => requestedProfilesRef.current.add(id));
+    void Promise.all(
+      missing.map((id) =>
+        getDoc(doc(db, "users", id))
+          .then((snap) => [id, snap.exists() ? (snap.data() as AppUserProfile) : null] as const)
+          .catch(() => [id, null] as const)
+      )
+    ).then((entries) =>
+      setCustomerProfiles((prev) => {
+        const next = { ...prev };
+        entries.forEach(([id, profile]) => {
+          if (profile) next[id] = profile;
+        });
+        return next;
+      })
+    );
+  }, [memberIdsKey]);
+
+  useEffect(() => {
+    const markInteracted = () => {
+      hasInteractedRef.current = true;
+    };
+    document.addEventListener("pointerdown", markInteracted, { once: true });
+    document.addEventListener("keydown", markInteracted, { once: true });
+    return () => {
+      document.removeEventListener("pointerdown", markInteracted);
+      document.removeEventListener("keydown", markInteracted);
+    };
+  }, []);
+
+  // A sound when any customer writes (not on first load).
+  useEffect(() => {
+    const previous = lastUnreadTotalRef.current;
+    lastUnreadTotalRef.current = unreadTotal;
+    if (previous === null || unreadTotal <= previous) return;
+    if (hasInteractedRef.current && isSoundEnabled()) {
+      audioRef.current?.play().catch(() => {});
+    }
+  }, [unreadTotal]);
 
   useEffect(() => {
     if (!companyId || !selectedUserId || messages.length === 0) return;
@@ -354,6 +421,61 @@ export default function AdminDashboard() {
     }, { merge: true });
   };
 
+  // Decline a join request: the company's copy goes, the customer's copy says why.
+  const declineMember = async (member: MembershipRecord) => {
+    if (!companyId) return;
+    setActionError("");
+    try {
+      await deleteDoc(getMembershipRef(db, companyId, member.userId));
+      await setDoc(getUserMembershipRef(db, member.userId, companyId), {
+        ...member,
+        status: "declined",
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+    } catch (error) {
+      console.error("Decline failed:", error);
+      setActionError("Couldn't decline that request. Try again.");
+    }
+  };
+
+  // Remove an approved customer. Their chat history stays, but they lose access until approved again.
+  const removeMember = async (userId: string) => {
+    if (!companyId) return;
+    const member = approvedMembers.find((item) => item.userId === userId);
+    if (!member) return;
+    setActionError("");
+    try {
+      await deleteDoc(getMembershipRef(db, companyId, userId));
+      await setDoc(getUserMembershipRef(db, userId, companyId), {
+        ...member,
+        status: "removed",
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+      setConfirmRemoveFor(null);
+      setSelectedUserId(null);
+    } catch (error) {
+      console.error("Remove failed:", error);
+      setActionError("Couldn't remove this customer. Try again.");
+    }
+  };
+
+  const inviteLink = typeof window !== "undefined" && companyId ? `${window.location.origin}/join/${companyId}` : "";
+
+  const copyInviteLink = async () => {
+    if (!inviteLink) return;
+    try {
+      if (navigator.share && window.matchMedia("(pointer: coarse)").matches) {
+        await navigator.share({ title: `Chat with ${companyName}`, url: inviteLink });
+      } else {
+        await navigator.clipboard.writeText(inviteLink);
+        setInviteCopied(true);
+        setTimeout(() => setInviteCopied(false), 2000);
+      }
+    } catch {
+      // Share sheet closed, or clipboard blocked: nothing to do.
+    }
+  };
+
   const handleAdminTyping = async (text: string) => {
     setNewMessage(text);
 
@@ -384,7 +506,7 @@ export default function AdminDashboard() {
     void registerPushToken(user.uid);
   }, [adminProfile, user]);
 
-  const handleFileUpload = (files: FileList | null) => {
+  const handleFileUpload = (files: FileList | File[] | null) => {
     if (!files?.length) return;
 
     const file = files[0];
@@ -416,6 +538,11 @@ export default function AdminDashboard() {
     const trimmedMessage = newMessage.trim();
     const senderLabel = myDisplayName || user.email || `${companyName} support`;
     const fileToSend = imageFile;
+    const chatUserId = selectedUserId;
+    // Clear the composer right away so the next message can be typed (or an image
+    // picked) while this one uploads; it is put back if sending fails.
+    setNewMessage("");
+    setAttachment(null);
 
     try {
       isTypingRef.current = false;
@@ -448,9 +575,6 @@ export default function AdminDashboard() {
         }
       );
 
-      // The message is saved: clear the box now so a retry can't send it twice.
-      setNewMessage("");
-      setAttachment(null);
 
       await setDoc(getConversationRef(db, companyId, selectedUserId), {
         companyId,
@@ -466,6 +590,8 @@ export default function AdminDashboard() {
     } catch (error) {
       console.error("Send failed:", error);
       setSendError("Your message wasn't sent. Check your connection and try again.");
+      setNewMessage((current) => current || trimmedMessage);
+      if (fileToSend) setAttachment((current) => current ?? { file: fileToSend, userId: chatUserId });
     } finally {
       isSendingRef.current = false;
       setIsSending(false);
@@ -493,6 +619,15 @@ export default function AdminDashboard() {
               {companyName}
             </h2>
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Manage requests and customer conversations</p>
+            <button
+              type="button"
+              onClick={() => void copyInviteLink()}
+              className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+              title={inviteLink}
+            >
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 010 5.656l-3 3a4 4 0 01-5.656-5.656l1.5-1.5m6.656-1.5a4 4 0 015.656 0 4 4 0 010 5.656l-1.5 1.5m-6.656-6.656l3-3" /></svg>
+              {inviteCopied ? "Invite link copied" : "Share invite link"}
+            </button>
           </div>
           <button
             onClick={() => setIsSidebarOpen(false)}
@@ -527,17 +662,31 @@ export default function AdminDashboard() {
             {pendingMembers.length === 0 && (
               <p className="text-sm text-gray-400">No pending requests.</p>
             )}
+            {actionError && !selectedUserId && (
+              <p role="alert" className="text-xs text-red-600 dark:text-red-400">{actionError}</p>
+            )}
             {pendingMembers.map((member) => (
               <div key={member.userId} className="rounded-xl border border-amber-100 dark:border-amber-900/30 bg-amber-50/70 dark:bg-amber-900/10 p-3">
-                <p className="text-sm font-semibold text-gray-800 dark:text-gray-200 truncate">{member.userEmail}</p>
-                <p className="text-xs text-gray-500 dark:text-gray-400 font-mono mt-1">{member.userId.slice(0, 10)}...</p>
-                <button
-                  type="button"
-                  onClick={() => void approveMember(member)}
-                  className="mt-3 w-full px-3 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700 transition"
-                >
-                  Approve Request
-                </button>
+                <p className="text-sm font-semibold text-gray-800 dark:text-gray-200 truncate">{customerName(member)}</p>
+                {customerProfiles[member.userId]?.displayName && (
+                  <p className="text-xs text-gray-500 dark:text-gray-400 truncate mt-0.5">{member.userEmail}</p>
+                )}
+                <div className="mt-3 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void approveMember(member)}
+                    className="flex-1 px-3 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700 transition"
+                  >
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void declineMember(member)}
+                    className="flex-1 px-3 py-2 rounded-lg text-sm font-semibold text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-slate-700 hover:bg-gray-100 dark:hover:bg-slate-800 transition"
+                  >
+                    Decline
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -553,6 +702,7 @@ export default function AdminDashboard() {
           {companyUsers.map((member) => {
             const isSelected = selectedUserId === member.userId;
             const unreadCount = member.conversation?.unreadForAdmin ?? 0;
+            const lastAt = member.conversation?.lastMessageAt?.toDate?.();
 
             return (
               <button
@@ -560,9 +710,10 @@ export default function AdminDashboard() {
                 type="button"
                 onClick={() => {
                   setSelectedUserId(member.userId);
+                  setActionError("");
                   if (isPhoneWidth()) setIsSidebarOpen(false);
                 }}
-                className={`w-full text-left cursor-pointer p-4 rounded-xl flex justify-between items-center transition-all duration-200 border-l-4 ${
+                className={`w-full text-left cursor-pointer px-4 py-3 rounded-xl flex justify-between items-start gap-2 transition-all duration-200 border-l-4 ${
                   isSelected
                     ? "bg-indigo-50 border-indigo-500 dark:bg-indigo-900/20 dark:border-indigo-400 shadow-sm"
                     : unreadCount > 0
@@ -570,30 +721,35 @@ export default function AdminDashboard() {
                     : "bg-transparent border-transparent hover:bg-gray-50 dark:hover:bg-slate-800/50"
                 }`}
               >
-                <div className="min-w-0 pr-2">
+                <div className="min-w-0 pr-2 flex-1">
                   <p className={`text-sm truncate ${isSelected ? "font-semibold text-indigo-900 dark:text-indigo-200" : "font-medium text-gray-700 dark:text-gray-300"} ${unreadCount > 0 ? "font-bold" : ""}`}>
-                    {member.userEmail}
+                    {customerName(member)}
                   </p>
-                  <p className="text-xs text-gray-400 dark:text-gray-500 truncate font-mono mt-0.5">
-                    {member.userId.slice(0, 8)}...
+                  <p className={`text-xs truncate mt-1 ${unreadCount > 0 ? "text-gray-800 dark:text-gray-200 font-medium" : "text-gray-500 dark:text-gray-400"}`}>
+                    {member.conversation?.lastMessageText
+                      ? `${member.conversation.lastSenderRole === "admin" ? "You: " : ""}${member.conversation.lastMessageText}`
+                      : "No messages yet"}
                   </p>
-                  {member.conversation?.lastMessageText && (
-                    <p className="text-xs text-gray-500 dark:text-gray-400 truncate mt-2">
-                      {member.conversation.lastMessageText}
-                    </p>
-                  )}
                 </div>
 
-                {unreadCount > 0 && (
-                  <span className="bg-emerald-500 text-white text-xs font-bold w-6 h-6 flex items-center justify-center rounded-full shadow-sm">
-                    {unreadCount > 9 ? "9+" : unreadCount}
-                  </span>
-                )}
+                <div className="flex flex-col items-end gap-1.5 shrink-0">
+                  {lastAt && (
+                    <span className={`text-[11px] ${unreadCount > 0 ? "text-emerald-600 dark:text-emerald-400 font-semibold" : "text-gray-400"}`}>
+                      {formatListTime(lastAt)}
+                    </span>
+                  )}
+                  {unreadCount > 0 && (
+                    <span className="bg-emerald-500 text-white text-xs font-bold min-w-5 h-5 px-1.5 flex items-center justify-center rounded-full shadow-sm">
+                      {unreadCount > 9 ? "9+" : unreadCount}
+                    </span>
+                  )}
+                </div>
               </button>
             );
           })}
         </div>
 
+        {user && <NotificationPrompt userId={user.uid} />}
         {user && (
           <AccountFooter
             name={myDisplayName}
@@ -654,7 +810,42 @@ export default function AdminDashboard() {
                   </div>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActionError("");
+                  setConfirmRemoveFor((open) => (open === selectedUserId ? null : selectedUserId));
+                }}
+                className="shrink-0 p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+                title="Remove customer"
+                aria-label="Remove customer"
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7a4 4 0 11-8 0 4 4 0 018 0zM9 14a6 6 0 00-6 6v1h12v-1a6 6 0 00-6-6zM21 12h-6" /></svg>
+              </button>
             </div>
+
+            {confirmRemoveFor === selectedUserId && (
+              <div className="px-4 md:px-8 py-3 bg-red-50 dark:bg-red-900/20 border-b border-red-100 dark:border-red-900/40 flex flex-wrap items-center gap-3 text-sm">
+                <p className="text-red-800 dark:text-red-200 flex-1 min-w-[12rem]">
+                  Remove this customer from {companyName}? They lose access to this chat until they ask to join again and you approve them.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void removeMember(selectedUserId)}
+                  className="px-3 py-1.5 bg-red-600 text-white rounded-lg text-xs font-semibold hover:bg-red-700"
+                >
+                  Remove
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRemoveFor(null)}
+                  className="px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-300 hover:underline"
+                >
+                  Cancel
+                </button>
+                {actionError && <p role="alert" className="w-full text-xs text-red-600 dark:text-red-400">{actionError}</p>}
+              </div>
+            )}
 
             {isUserTyping && (
               <div className="w-full px-4 md:px-8 py-2 bg-indigo-50/80 dark:bg-indigo-900/20 backdrop-blur-sm border-b border-indigo-100 dark:border-indigo-900/30 text-xs text-indigo-700 dark:text-indigo-300 flex items-center space-x-2 z-0 animate-fade-in-up">
@@ -662,113 +853,30 @@ export default function AdminDashboard() {
               </div>
             )}
 
-            <div className="flex-1 p-4 md:p-8 overflow-y-auto space-y-4">
-              {messages.length === 0 && (
-                <div className="text-center text-gray-400 py-10 text-sm">No messages yet. Say hello to start the conversation.</div>
-              )}
-              {messages.map((message) => {
-                const isAdminMessage = message.senderRole === "admin";
+            <ChatMessages
+              messages={messages}
+              myRole="admin"
+              currentUserId={user?.uid ?? ""}
+              chatKey={selectedUserId}
+              emptyText="No messages yet. Say hello to start the conversation."
+            />
 
-                return (
-                  <div
-                    key={message.id}
-                    className={`flex ${isAdminMessage ? "justify-end" : "justify-start"} animate-fade-in-up`}
-                  >
-                    <div
-                      className={`max-w-[75%] sm:max-w-md px-5 py-3 rounded-2xl shadow-sm relative ${
-                        isAdminMessage
-                          ? "bg-indigo-600 text-white rounded-br-none"
-                          : "bg-white dark:bg-slate-800 text-gray-800 dark:text-gray-100 border border-gray-100 dark:border-slate-700 rounded-bl-none"
-                      }`}
-                    >
-                      {message.imageUrl && (
-                        <Image
-                          src={message.imageUrl}
-                          alt="Image attachment"
-                          width={1200}
-                          height={900}
-                          unoptimized
-                          className="max-w-full h-auto rounded-xl mb-2"
-                        />
-                      )}
-                      {message.text && <p className="break-words leading-relaxed text-sm">{message.text}</p>}
-                      <div className={`flex items-center mt-2 space-x-1 text-[10px] ${isAdminMessage ? "text-indigo-100 justify-end" : "text-gray-400 justify-start"}`}>
-                        {message.createdAt?.toDate && (
-                          <span>
-                            {message.createdAt.toDate().toLocaleTimeString([], {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </span>
-                        )}
-                        {isAdminMessage && (
-                          <span className={`ml-1 font-bold ${message.seen ? "text-indigo-200" : "opacity-70"}`}>
-                            {message.seen ? "✓✓" : "✓"}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-              <div ref={messagesEndRef} />
-            </div>
-
-            <div className="p-3 md:p-6 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-t border-gray-200 dark:border-slate-800 shadow-lg z-10">
-              <div className="max-w-full mx-auto flex items-end gap-2 bg-gray-100 dark:bg-slate-800 p-1.5 rounded-3xl border border-gray-200 dark:border-slate-700 focus-within:ring-2 focus-within:ring-indigo-500/50 transition-all">
-                <input
-                  type="file"
-                  accept="image/*"
-                  id="adminFileInput"
-                  className="hidden"
-                  onChange={(event) => {
-                    handleFileUpload(event.target.files);
-                    event.target.value = "";
-                  }}
-                />
-
-                <button
-                  onClick={() => document.getElementById("adminFileInput")?.click()}
-                  className="p-3 text-gray-500 hover:text-indigo-500 transition-colors rounded-full hover:bg-gray-200 dark:hover:bg-slate-700"
-                  aria-label="Attach image"
-                >
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
-                </button>
-
-                <input
-                  value={newMessage}
-                  onChange={(event) => void handleAdminTyping(event.target.value)}
-                  placeholder={`Type a message from ${companyName} support...`}
-                  className="flex-1 bg-transparent px-4 py-3 focus:outline-none text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 text-base md:text-sm"
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.nativeEvent.isComposing) void sendMessage();
-                  }}
-                />
-                <button
-                  onClick={() => void sendMessage()}
-                  disabled={isSending || (!newMessage.trim() && !imageFile)}
-                  aria-label={isSending ? "Sending" : "Send message"}
-                  className="p-3 bg-indigo-600 text-white rounded-full hover:bg-indigo-700 transition disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
-                >
-                  <svg className="w-5 h-5 rotate-90" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19V6m0 0l-5 5m5-5l5 5" /></svg>
-                </button>
-              </div>
-
-              {imageFile && (
-                <div className="mt-2 text-xs text-indigo-600 dark:text-indigo-400 px-4">
-                  Attached: {imageFile.name}
-                </div>
-              )}
-
-              {sendError && (
-                <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400 px-4">
-                  {sendError}
-                </p>
-              )}
-            </div>
+            <ChatComposer
+              value={newMessage}
+              onChange={(text) => void handleAdminTyping(text)}
+              onSend={() => void sendMessage()}
+              file={imageFile}
+              onFiles={handleFileUpload}
+              onRemoveFile={() => setAttachment(null)}
+              isSending={isSending}
+              placeholder={`Reply as ${companyName}...`}
+              error={sendError}
+            />
           </>
         )}
       </div>
+
+      <audio ref={audioRef} src="/notifications.wav" preload="auto" />
 
       {isProfileOpen && user && (
         <ProfileDialog

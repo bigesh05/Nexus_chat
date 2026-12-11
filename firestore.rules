@@ -74,6 +74,25 @@ service cloud.firestore {
         hasMembership(resource.data.get('companyId', ''), request.auth.uid);
     }
 
+    function adminInvitePath(companyId, code) {
+      return /databases/$(database)/documents/companies/$(companyId)/adminInvites/$(code);
+    }
+
+    // A customer becomes an admin of exactly the company whose unused, unexpired invite
+    // they are marking as used in the same batch.
+    function acceptsAdminInvite(userId) {
+      let companyId = request.resource.data.get('companyId', '');
+      let code = request.resource.data.get('adminInviteCode', '');
+      return resource.data.get('role', '') == 'user' &&
+        request.resource.data.role == 'admin' &&
+        companyId is string && companyId.size() > 0 &&
+        code is string && code.size() >= 20 &&
+        exists(adminInvitePath(companyId, code)) &&
+        get(adminInvitePath(companyId, code)).data.get('usedBy', null) == null &&
+        get(adminInvitePath(companyId, code)).data.expiresAt > request.time &&
+        getAfter(adminInvitePath(companyId, code)).data.get('usedBy', null) == userId;
+    }
+
     // ---------- users ----------
     match /users/{userId} {
       allow read: if isSelf(userId) || adminCanRead(userId) || customerCanReadAdmin();
@@ -83,8 +102,10 @@ service cloud.firestore {
         request.resource.data.get('role', '') == 'user' &&
         !('companyId' in request.resource.data);
 
-      // Users may update their own profile, but never their role or company.
-      allow update: if isSelf(userId) && protectedUserFieldsUnchanged();
+      // Users may update their own profile, but never their role or company,
+      // except a customer accepting an admin invite (see adminInvites below).
+      allow update: if isSelf(userId) &&
+        (protectedUserFieldsUnchanged() || acceptsAdminInvite(userId));
 
       allow delete: if false;
 
@@ -99,7 +120,8 @@ service cloud.firestore {
             (request.resource.data.status == 'pending' ||
               request.resource.data.status == get(companyMembershipPath(companyId, userId)).data.status));
 
-        allow delete: if false;
+        // A customer may clear their own entry (cancel, leave, or hide a declined request).
+        allow delete: if isSelf(userId);
       }
     }
 
@@ -140,6 +162,37 @@ service cloud.firestore {
           request.resource.data.userId == resource.data.userId &&
           request.resource.data.companyId == resource.data.companyId;
 
+        // The admin declines or removes; the customer cancels or leaves.
+        allow delete: if isCompanyAdmin(companyId) || isSelf(userId);
+      }
+
+      // One-time links a company admin creates to add another admin.
+      // The code (document ID) is the secret, so anyone signed in may read one invite
+      // by its code, but only the company's admins can list them.
+      match /adminInvites/{code} {
+        allow get: if signedIn();
+        allow list: if isCompanyAdmin(companyId);
+
+        allow create: if isCompanyAdmin(companyId) &&
+          code.size() >= 20 &&
+          request.resource.data.keys().hasOnly(['createdBy', 'createdAt', 'expiresAt', 'usedBy']) &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.usedBy == null &&
+          request.resource.data.expiresAt is timestamp &&
+          request.resource.data.expiresAt < request.time + duration.value(8, 'd');
+
+        // Accepting: only by the person becoming admin, once, before it expires,
+        // in the same batch that makes their profile an admin of this company.
+        allow update: if signedIn() &&
+          resource.data.get('usedBy', null) == null &&
+          resource.data.expiresAt > request.time &&
+          onlyChanges(['usedBy', 'usedAt']) &&
+          request.resource.data.usedBy == request.auth.uid &&
+          getAfter(userPath(request.auth.uid)).data.get('role', '') == 'admin' &&
+          getAfter(userPath(request.auth.uid)).data.get('companyId', '') == companyId &&
+          getAfter(userPath(request.auth.uid)).data.get('adminInviteCode', '') == code;
+
+        // Revoking.
         allow delete: if isCompanyAdmin(companyId);
       }
 
