@@ -16,15 +16,29 @@ export type AppUserProfile = {
   companyId?: string;
   companyName?: string;
   displayName?: string;
+  phone?: string;
+  about?: string;
   online?: boolean;
   lastSeen?: Timestamp;
 };
 
 export type CompanyRecord = {
-  companyId: string;
+  companyId?: string;
   name: string;
+  description?: string;
+  website?: string;
+  supportEmail?: string;
+  phone?: string;
   createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+  updatedBy?: string;
 };
+
+// Fields a company admin may edit on companies/{companyId}. Must match firestore.rules.
+export const EDITABLE_COMPANY_FIELDS = ["name", "description", "website", "supportEmail", "phone"] as const;
+
+// Fields anyone may edit on their own users/{uid} profile from the profile screen.
+export const EDITABLE_PROFILE_FIELDS = ["displayName", "phone", "about"] as const;
 
 export type MembershipRecord = {
   companyId: string;

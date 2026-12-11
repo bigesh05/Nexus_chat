@@ -49,11 +49,40 @@ service cloud.firestore {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
     }
 
+    function myCompanyId() {
+      return get(userPath(request.auth.uid)).data.get('companyId', '');
+    }
+
+    function hasMembership(companyId, userId) {
+      return exists(companyMembershipPath(companyId, userId));
+    }
+
+    function hasLegacyChat(userId) {
+      return exists(/databases/$(database)/documents/chats/$(userId));
+    }
+
+    // An admin may read a profile only if that person has asked to join, or joined,
+    // the admin's company, is a fellow admin of it, or (Dologaming only) has a legacy chat.
+    function adminCanRead(userId) {
+      return isAdmin() && (
+        hasMembership(myCompanyId(), userId) ||
+        resource.data.get('companyId', '') == myCompanyId() ||
+        (myCompanyId() == 'dologaming' && hasLegacyChat(userId))
+      );
+    }
+
+    // A customer may read an admin's profile (name, online status) only for a company
+    // they have asked to join or joined.
+    function customerCanReadAdmin() {
+      return signedIn() &&
+        resource.data.get('role', '') == 'admin' &&
+        (hasMembership(resource.data.get('companyId', ''), request.auth.uid) ||
+          (resource.data.get('companyId', '') == 'dologaming' && hasLegacyChat(request.auth.uid)));
+    }
+
     // ---------- users ----------
     match /users/{userId} {
-      // Own profile, any admin, or a customer looking up admins (online status).
-      allow read: if isSelf(userId) || isAdmin() ||
-        (signedIn() && resource.data.get('role', '') == 'admin');
+      allow read: if isSelf(userId) || adminCanRead(userId) || customerCanReadAdmin();
 
       // New accounts are always customers with no company.
       allow create: if isSelf(userId) &&
@@ -84,8 +113,24 @@ service cloud.firestore {
     match /companies/{companyId} {
       // Customers need to look a company up by its ID to join it.
       allow read: if signedIn();
-      // Companies are created in the Firebase console only.
-      allow write: if false;
+      // Companies are created and deleted in the Firebase console only.
+      allow create, delete: if false;
+
+      // The company's own admin may edit its public details, nothing else.
+      allow update: if isCompanyAdmin(companyId) &&
+        onlyChanges(['name', 'description', 'website', 'supportEmail', 'phone', 'updatedAt', 'updatedBy']) &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 80 &&
+        request.resource.data.get('description', '') is string &&
+        request.resource.data.get('description', '').size() <= 500 &&
+        request.resource.data.get('website', '') is string &&
+        request.resource.data.get('website', '').size() <= 200 &&
+        request.resource.data.get('supportEmail', '') is string &&
+        request.resource.data.get('supportEmail', '').size() <= 120 &&
+        request.resource.data.get('phone', '') is string &&
+        request.resource.data.get('phone', '').size() <= 30 &&
+        request.resource.data.get('updatedBy', request.auth.uid) == request.auth.uid;
 
       // The company's copy of each join request.
       match /memberships/{userId} {

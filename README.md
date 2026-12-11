@@ -25,10 +25,13 @@ Open http://localhost:3000. The app talks to the live Firebase project
 
 ## How data is stored
 
-- `users/{uid}`: profile (email, role `user` or `admin`, online status). Admins also
+- `users/{uid}`: profile (email, role `user` or `admin`, online status, and the
+  `displayName`, `phone` and `about` each person edits from the Account button). Admins also
   have `companyId` and `companyName`.
 - `users/{uid}/memberships/{companyId}`: the customer's copy of each join request.
-- `companies/{companyId}`: a company (name).
+- `companies/{companyId}`: a company (`name`, plus optional `description`, `website`,
+  `supportEmail`, `phone`). The company's admin can edit these from the Account button
+  in the admin dashboard; customers see them in the chat header.
   - `memberships/{uid}`: the company's copy of each join request (`pending` or `approved`).
   - `conversations/{uid}`: one customer's chat with the company (last message, unread counts).
     - `messages/{id}`: chat messages.

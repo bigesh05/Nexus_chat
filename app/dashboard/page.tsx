@@ -5,6 +5,8 @@ import type { User } from "firebase/auth";
 import { useEffect, useRef, useState } from "react";
 import { db, getFirebaseAuth } from "../lib/firebase";
 import { registerPushToken } from "../lib/push";
+import AccountFooter from "../components/AccountFooter";
+import ProfileDialog from "../components/ProfileDialog";
 import { useRouter } from "next/navigation";
 import {
   addDoc,
@@ -52,6 +54,10 @@ const setLastNotifiedMessageId = (companyId: string, userId: string, messageId: 
   window.localStorage.setItem(getConversationNotificationKey(companyId, userId), messageId);
 };
 
+// Matches Tailwind's md breakpoint: below it the sidebar and the chat share one screen.
+const isPhoneWidth = () =>
+  typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
+
 export default function UserDashboard() {
   const router = useRouter();
   const auth = getFirebaseAuth();
@@ -76,6 +82,10 @@ export default function UserDashboard() {
   const [activeCompanyAdmins, setActiveCompanyAdmins] = useState<AppUserProfile[]>([]);
   const [conversationMap, setConversationMap] = useState<Record<string, ConversationRecord>>({});
   const [hasLegacyDologamingChat, setHasLegacyDologamingChat] = useState(false);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [myProfile, setMyProfile] = useState<AppUserProfile | null>(null);
+  // Live company details (name, description, ...) for every company the customer has joined.
+  const [companyDetails, setCompanyDetails] = useState<Record<string, CompanyRecord>>({});
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -104,13 +114,20 @@ export default function UserDashboard() {
             status: "approved" as const,
           }]
     ),
-  ].sort((a, b) => a.companyName.localeCompare(b.companyName));
+  ]
+    .map((membership) => ({
+      ...membership,
+      companyName: companyDetails[membership.companyId]?.name || membership.companyName,
+    }))
+    .sort((a, b) => a.companyName.localeCompare(b.companyName));
 
   const activeMembership = effectiveMemberships.find((membership) => membership.companyId === selectedCompanyId) ?? null;
   const isLegacyDologamingChat = selectedCompanyId === LEGACY_COMPANY_ID && hasLegacyDologamingChat;
 
   const activeConversation = selectedCompanyId ? conversationMap[selectedCompanyId] : undefined;
   const activeCompanyName = activeMembership?.companyName ?? activeConversation?.companyName ?? "Company";
+  const activeCompanyDetails = selectedCompanyId ? companyDetails[selectedCompanyId] : undefined;
+  const myLabel = myProfile?.displayName || user?.email || "Customer";
   const canChat = activeMembership?.status === "approved" || isLegacyDologamingChat;
   const hasActiveAdmin = activeCompanyAdmins.some((admin) => admin.online);
   const latestAdminLastSeen = activeCompanyAdmins.reduce<AppUserProfile["lastSeen"] | null>((latest, admin) => {
@@ -178,6 +195,35 @@ export default function UserDashboard() {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+
+    const unsubscribe = onSnapshot(doc(db, "users", user.uid), (docSnap) => {
+      setMyProfile(docSnap.exists() ? (docSnap.data() as AppUserProfile) : null);
+    }, (error) => console.warn("Own profile listener error:", error));
+
+    return () => unsubscribe();
+  }, [user]);
+
+  const companyIdsKey = memberships.map((membership) => membership.companyId).sort().join(",");
+
+  useEffect(() => {
+    if (!user || !companyIdsKey) return;
+
+    const unsubscribers = companyIdsKey.split(",").map((companyId) =>
+      onSnapshot(getCompanyRef(db, companyId), (docSnap) => {
+        setCompanyDetails((prev) => {
+          const next = { ...prev };
+          if (docSnap.exists()) next[companyId] = docSnap.data() as CompanyRecord;
+          else delete next[companyId];
+          return next;
+        });
+      }, (error) => console.warn("Company listener error:", error))
+    );
+
+    return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
+  }, [companyIdsKey, user]);
 
   useEffect(() => {
     if (!user) return;
@@ -521,7 +567,7 @@ export default function UserDashboard() {
       isTypingRef.current = true;
       await setDoc(typingRef, {
         isTyping: true,
-        senderLabel: user.email ?? "Customer",
+        senderLabel: myLabel,
       }, { merge: true });
     }
 
@@ -573,7 +619,7 @@ export default function UserDashboard() {
           text: trimmedMessage,
           senderId: user.uid,
           senderRole: "user",
-          senderLabel: user.email ?? "Customer",
+          senderLabel: myLabel,
           createdAt: serverTimestamp(),
           seen: false,
           imageUrl,
@@ -613,17 +659,17 @@ export default function UserDashboard() {
 
   if (!user) {
     return (
-      <div className="h-screen flex items-center justify-center bg-gray-50 dark:bg-[#020617] transition-colors duration-500">
+      <div className="h-dvh flex items-center justify-center bg-gray-50 dark:bg-[#020617] transition-colors duration-500">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-500"></div>
       </div>
     );
   }
 
   return (
-    <div className="flex h-screen bg-gray-50 dark:bg-[#020617] transition-colors duration-500 overflow-hidden">
+    <div className="flex h-dvh bg-gray-50 dark:bg-[#020617] transition-colors duration-500 overflow-hidden">
       <div
         className={`bg-white dark:bg-slate-900 border-r border-gray-200 dark:border-slate-800 flex flex-col shadow-lg z-20 flex-shrink-0 transition-all duration-300 ease-in-out ${
-          isSidebarOpen ? "w-[22rem] translate-x-0" : "w-0 -translate-x-full overflow-hidden opacity-0"
+          isSidebarOpen ? "w-full md:w-[22rem] translate-x-0" : "w-0 -translate-x-full overflow-hidden opacity-0"
         }`}
       >
         <div className="p-6 border-b border-gray-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 flex justify-between items-center whitespace-nowrap">
@@ -652,7 +698,7 @@ export default function UserDashboard() {
               value={companyIdInput}
               onChange={(event) => setCompanyIdInput(event.target.value)}
               placeholder="Enter company ID"
-              className="flex-1 px-3 py-2 bg-gray-100 dark:bg-slate-800 border border-transparent focus:border-indigo-500 rounded-xl text-sm focus:outline-none transition-colors dark:text-gray-100 placeholder-gray-500"
+              className="flex-1 px-3 py-2 bg-gray-100 dark:bg-slate-800 border border-transparent focus:border-indigo-500 rounded-xl text-base md:text-sm focus:outline-none transition-colors dark:text-gray-100 placeholder-gray-500"
             />
             <button
               type="submit"
@@ -674,7 +720,7 @@ export default function UserDashboard() {
               placeholder="Search companies"
               value={companySearch}
               onChange={(event) => setCompanySearch(event.target.value)}
-              className="w-full pl-9 pr-4 py-2 bg-gray-100 dark:bg-slate-800 border border-transparent focus:border-indigo-500 rounded-xl text-sm focus:outline-none transition-colors dark:text-gray-100 placeholder-gray-500"
+              className="w-full pl-9 pr-4 py-2 bg-gray-100 dark:bg-slate-800 border border-transparent focus:border-indigo-500 rounded-xl text-base md:text-sm focus:outline-none transition-colors dark:text-gray-100 placeholder-gray-500"
             />
           </div>
         </div>
@@ -694,7 +740,10 @@ export default function UserDashboard() {
               <button
                 key={membership.companyId}
                 type="button"
-                onClick={() => setSelectedCompanyId(membership.companyId)}
+                onClick={() => {
+                  setSelectedCompanyId(membership.companyId);
+                  if (isPhoneWidth()) setIsSidebarOpen(false);
+                }}
                 className={`w-full text-left cursor-pointer p-4 rounded-xl flex justify-between items-start transition-all duration-200 border-l-4 ${
                   isSelected
                     ? "bg-indigo-50 border-indigo-500 dark:bg-indigo-900/20 dark:border-indigo-400 shadow-sm"
@@ -727,17 +776,16 @@ export default function UserDashboard() {
           })}
         </div>
 
-        <div className="p-4 border-t border-gray-100 dark:border-slate-800 text-center">
-          <button
-            onClick={handleLogout}
-            className="text-sm font-medium text-gray-500 hover:text-red-500 dark:text-gray-400 dark:hover:text-red-400 transition-colors w-full p-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20"
-          >
-            Disconnect
-          </button>
-        </div>
+        <AccountFooter
+          name={myProfile?.displayName}
+          email={user.email}
+          onOpenProfile={() => setIsProfileOpen(true)}
+          onSignOut={() => void handleLogout()}
+        />
       </div>
 
-      <div className="flex-1 flex flex-col relative bg-transparent overflow-hidden">
+      {/* On phones the list and the chat take turns filling the screen. */}
+      <div className={`flex-1 flex-col relative bg-transparent overflow-hidden min-w-0 ${isSidebarOpen ? "hidden md:flex" : "flex"}`}>
         {!isSidebarOpen && (
           <button
             onClick={() => setIsSidebarOpen(true)}
@@ -770,7 +818,7 @@ export default function UserDashboard() {
           </div>
         ) : (
           <>
-            <div className={`px-8 py-5 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-gray-200 dark:border-slate-800 shadow-sm flex justify-between items-center z-10 transition-all duration-300 ${!isSidebarOpen ? "pl-28" : ""}`}>
+            <div className={`px-4 md:px-8 py-3 md:py-5 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-gray-200 dark:border-slate-800 shadow-sm flex justify-between items-center z-10 transition-all duration-300 ${!isSidebarOpen ? "pl-20 md:pl-28" : ""}`}>
               <div className="flex items-center gap-4">
                 <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-indigo-500 to-blue-500 flex items-center justify-center text-white font-bold shadow-sm">
                   {activeCompanyName[0]?.toUpperCase() ?? "C"}
@@ -779,6 +827,11 @@ export default function UserDashboard() {
                   <h2 className="text-lg font-bold text-gray-900 dark:text-white">
                     {activeCompanyName}
                   </h2>
+                  {activeCompanyDetails?.description && (
+                    <p className="text-xs text-gray-500 dark:text-gray-400 max-w-xl truncate" title={activeCompanyDetails.description}>
+                      {activeCompanyDetails.description}
+                    </p>
+                  )}
                   <div className="flex items-center gap-1.5 mt-0.5">
                     <span className={`w-2 h-2 rounded-full ${hasActiveAdmin ? "bg-emerald-500" : "bg-gray-400"}`}></span>
                     <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
@@ -791,15 +844,16 @@ export default function UserDashboard() {
                   </div>
                 </div>
               </div>
+              <CompanyContactLinks company={activeCompanyDetails} />
             </div>
 
             {isTyping && (
-              <div className="absolute top-[88px] left-0 w-full px-8 py-2 bg-indigo-50/80 dark:bg-indigo-900/20 backdrop-blur-sm border-b border-indigo-100 dark:border-indigo-900/30 text-xs text-indigo-700 dark:text-indigo-300 flex items-center space-x-2 z-0 animate-fade-in-up">
+              <div className="w-full px-4 md:px-8 py-2 bg-indigo-50/80 dark:bg-indigo-900/20 backdrop-blur-sm border-b border-indigo-100 dark:border-indigo-900/30 text-xs text-indigo-700 dark:text-indigo-300 flex items-center space-x-2 z-0 animate-fade-in-up">
                 <span className="font-medium animate-pulse">{activeCompanyName} support is typing...</span>
               </div>
             )}
 
-            <div className="flex-1 p-8 overflow-y-auto space-y-4">
+            <div className="flex-1 p-4 md:p-8 overflow-y-auto space-y-4">
               {messages.length === 0 && (
                 <div className="text-center text-gray-400 py-10 text-sm">No messages yet. Start the conversation with {activeCompanyName}.</div>
               )}
@@ -819,6 +873,11 @@ export default function UserDashboard() {
                           : "bg-white dark:bg-slate-800 text-gray-800 dark:text-gray-100 border border-gray-100 dark:border-slate-700 rounded-bl-none"
                       }`}
                     >
+                      {!isUserMessage && message.senderLabel && (
+                        <p className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-300 mb-1">
+                          {message.senderLabel}
+                        </p>
+                      )}
                       {message.imageUrl && (
                         <Image
                           src={message.imageUrl}
@@ -852,7 +911,7 @@ export default function UserDashboard() {
               <div ref={messagesEndRef} />
             </div>
 
-            <div className="p-6 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-t border-gray-200 dark:border-slate-800 shadow-lg z-10 w-full">
+            <div className="p-3 md:p-6 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-t border-gray-200 dark:border-slate-800 shadow-lg z-10 w-full">
               <div className="max-w-full mx-auto flex items-end gap-2 bg-gray-100 dark:bg-slate-800 p-1.5 rounded-3xl border border-gray-200 dark:border-slate-700 focus-within:ring-2 focus-within:ring-indigo-500/50 transition-all">
                 <input
                   type="file"
@@ -877,7 +936,7 @@ export default function UserDashboard() {
                   value={newMessage}
                   onChange={(event) => void handleTyping(event.target.value)}
                   placeholder={`Type a message to ${activeCompanyName}...`}
-                  className="flex-1 bg-transparent px-3 py-3 focus:outline-none text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 text-sm"
+                  className="flex-1 bg-transparent px-3 py-3 focus:outline-none text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 text-base md:text-sm"
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && !event.nativeEvent.isComposing) void sendMessage();
                   }}
@@ -910,6 +969,37 @@ export default function UserDashboard() {
       </div>
 
       <audio ref={audioRef} src="/notifications.wav" preload="auto" />
+
+      {isProfileOpen && (
+        <ProfileDialog user={user} role="user" onClose={() => setIsProfileOpen(false)} />
+      )}
+    </div>
+  );
+}
+
+function CompanyContactLinks({ company }: { company?: CompanyRecord }) {
+  if (!company?.website && !company?.supportEmail && !company?.phone) return null;
+
+  const linkClass = "p-2 text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-lg transition-colors";
+  const website = company.website && /^https?:\/\//.test(company.website) ? company.website : null;
+
+  return (
+    <div className="flex items-center gap-1 shrink-0">
+      {website && (
+        <a href={website} target="_blank" rel="noopener noreferrer" className={linkClass} title={website} aria-label="Company website">
+          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0zM3.6 9h16.8M3.6 15h16.8M12 3a15 15 0 010 18M12 3a15 15 0 000 18" /></svg>
+        </a>
+      )}
+      {company.supportEmail && (
+        <a href={`mailto:${company.supportEmail}`} className={linkClass} title={company.supportEmail} aria-label="Email support">
+          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l9 6 9-6M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>
+        </a>
+      )}
+      {company.phone && (
+        <a href={`tel:${company.phone.replace(/[^+\d]/g, "")}`} className={linkClass} title={company.phone} aria-label="Call support">
+          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.95.68l1.5 4.49a1 1 0 01-.5 1.21l-2.26 1.13a11 11 0 005.52 5.52l1.13-2.26a1 1 0 011.21-.5l4.49 1.5a1 1 0 01.68.95V19a2 2 0 01-2 2h-1C9.72 21 3 14.28 3 6V5z" /></svg>
+        </a>
+      )}
     </div>
   );
 }

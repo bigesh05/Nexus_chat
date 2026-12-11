@@ -5,6 +5,8 @@ import type { User } from "firebase/auth";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { db, getFirebaseAuth } from "../../lib/firebase";
 import { registerPushToken } from "../../lib/push";
+import AccountFooter from "../../components/AccountFooter";
+import ProfileDialog from "../../components/ProfileDialog";
 import { useRouter } from "next/navigation";
 import {
   addDoc,
@@ -24,8 +26,10 @@ import { getDownloadURL, getStorage, ref, uploadBytes } from "firebase/storage";
 import {
   type AppUserProfile,
   type ChatMessageRecord,
+  type CompanyRecord,
   type ConversationRecord,
   type MembershipRecord,
+  getCompanyRef,
   getConversationRef,
   getMembershipRef,
   getMessagesCollection,
@@ -41,6 +45,10 @@ const LEGACY_COMPANY_NAME = "Dologaming";
 type CompanyUserRow = MembershipRecord & {
   conversation?: ConversationRecord;
 };
+
+// Matches Tailwind's md breakpoint: below it the sidebar and the chat share one screen.
+const isPhoneWidth = () =>
+  typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
 
 export default function AdminDashboard() {
   const router = useRouter();
@@ -65,6 +73,9 @@ export default function AdminDashboard() {
   const [selectedUserProfile, setSelectedUserProfile] = useState<AppUserProfile | null>(null);
   const [legacyChatUserIds, setLegacyChatUserIds] = useState<string[]>([]);
   const [userDirectory, setUserDirectory] = useState<Record<string, AppUserProfile>>({});
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [myProfile, setMyProfile] = useState<AppUserProfile | null>(null);
+  const [company, setCompany] = useState<CompanyRecord | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -72,7 +83,8 @@ export default function AdminDashboard() {
   const isSendingRef = useRef(false);
 
   const companyId = adminProfile?.companyId ?? "";
-  const companyName = adminProfile?.companyName ?? companyId;
+  const companyName = company?.name || adminProfile?.companyName || companyId;
+  const myDisplayName = myProfile?.displayName ?? adminProfile?.displayName;
   const isLegacyCompany = companyId === LEGACY_COMPANY_ID;
 
   const legacyUsers = useMemo<MembershipRecord[]>(() => {
@@ -151,7 +163,6 @@ export default function AdminDashboard() {
         lastSeen: serverTimestamp(),
         role: "admin",
         companyId: adminProfile.companyId,
-        companyName: adminProfile.companyName ?? adminProfile.companyId,
       }, { merge: true });
     };
 
@@ -162,7 +173,6 @@ export default function AdminDashboard() {
         lastSeen: serverTimestamp(),
         role: "admin",
         companyId: adminProfile.companyId,
-        companyName: adminProfile.companyName ?? adminProfile.companyId,
       }, { merge: true });
     };
 
@@ -180,6 +190,26 @@ export default function AdminDashboard() {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [adminProfile, user]);
+
+  useEffect(() => {
+    if (!user) return;
+
+    const unsubscribe = onSnapshot(doc(db, "users", user.uid), (docSnap) => {
+      setMyProfile(docSnap.exists() ? (docSnap.data() as AppUserProfile) : null);
+    }, (error) => console.warn("Own profile listener error:", error));
+
+    return () => unsubscribe();
+  }, [user]);
+
+  useEffect(() => {
+    if (!companyId) return;
+
+    const unsubscribe = onSnapshot(getCompanyRef(db, companyId), (docSnap) => {
+      setCompany(docSnap.exists() ? (docSnap.data() as CompanyRecord) : null);
+    }, (error) => console.warn("Company listener error:", error));
+
+    return () => unsubscribe();
+  }, [companyId]);
 
   useEffect(() => {
     if (!companyId) return;
@@ -223,19 +253,36 @@ export default function AdminDashboard() {
       setSelectedUserId((current) => current ?? ids[0] ?? null);
     }, (error) => console.warn("Legacy chat listener error:", error));
 
-    const unsubscribeUsers = onSnapshot(query(collection(db, "users"), where("role", "==", "user")), (snapshot) => {
+    return () => unsubscribeChats();
+  }, [isLegacyCompany]);
+
+  // Look up emails for legacy chat users one by one: the rules only let an admin read
+  // profiles of their own customers, never the whole users collection.
+  const legacyIdsKey = legacyChatUserIds.join(",");
+  useEffect(() => {
+    if (!isLegacyCompany || !legacyIdsKey) return;
+
+    let cancelled = false;
+    const ids = legacyIdsKey.split(",");
+    void Promise.all(
+      ids.map((userId) =>
+        getDoc(doc(db, "users", userId))
+          .then((snap) => [userId, snap.exists() ? (snap.data() as AppUserProfile) : null] as const)
+          .catch(() => [userId, null] as const)
+      )
+    ).then((entries) => {
+      if (cancelled) return;
       const nextDirectory: Record<string, AppUserProfile> = {};
-      snapshot.docs.forEach((docSnap) => {
-        nextDirectory[docSnap.id] = docSnap.data() as AppUserProfile;
+      entries.forEach(([userId, profile]) => {
+        if (profile) nextDirectory[userId] = profile;
       });
       setUserDirectory(nextDirectory);
-    }, (error) => console.warn("User directory listener error:", error));
+    });
 
     return () => {
-      unsubscribeChats();
-      unsubscribeUsers();
+      cancelled = true;
     };
-  }, [isLegacyCompany]);
+  }, [isLegacyCompany, legacyIdsKey]);
 
   useEffect(() => {
     if (!companyId || allApprovedMembers.length === 0) return;
@@ -342,7 +389,6 @@ export default function AdminDashboard() {
         lastSeen: serverTimestamp(),
         role: "admin",
         companyId: adminProfile.companyId,
-        companyName: adminProfile.companyName ?? adminProfile.companyId,
       }, { merge: true });
 
       await signOut(auth);
@@ -386,7 +432,7 @@ export default function AdminDashboard() {
     const typingRef = isLegacySelectedUser
       ? doc(db, "chats", selectedUserId, "typing", "admin")
       : getTypingRef(db, companyId, selectedUserId, "admin");
-    const senderLabel = adminProfile.displayName || user?.email || `${companyName} support`;
+    const senderLabel = myDisplayName || user?.email || `${companyName} support`;
 
     if (!isTypingRef.current) {
       isTypingRef.current = true;
@@ -440,7 +486,7 @@ export default function AdminDashboard() {
     setSendError("");
 
     const trimmedMessage = newMessage.trim();
-    const senderLabel = adminProfile?.displayName || user.email || `${companyName} support`;
+    const senderLabel = myDisplayName || user.email || `${companyName} support`;
     const fileToSend = imageFile;
 
     try {
@@ -504,17 +550,17 @@ export default function AdminDashboard() {
 
   if (!isAdminReady) {
     return (
-      <div className="h-screen flex items-center justify-center bg-gray-50 dark:bg-[#020617] transition-colors duration-500">
+      <div className="h-dvh flex items-center justify-center bg-gray-50 dark:bg-[#020617] transition-colors duration-500">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-500"></div>
       </div>
     );
   }
 
   return (
-    <div className="flex h-screen bg-gray-50 dark:bg-[#020617] transition-colors duration-500 overflow-hidden">
+    <div className="flex h-dvh bg-gray-50 dark:bg-[#020617] transition-colors duration-500 overflow-hidden">
       <div
         className={`bg-white dark:bg-slate-900 border-r border-gray-200 dark:border-slate-800 flex flex-col shadow-lg z-20 flex-shrink-0 transition-all duration-300 ease-in-out ${
-          isSidebarOpen ? "w-[22rem] translate-x-0" : "w-0 -translate-x-full overflow-hidden opacity-0"
+          isSidebarOpen ? "w-full md:w-[22rem] translate-x-0" : "w-0 -translate-x-full overflow-hidden opacity-0"
         }`}
       >
         <div className="p-6 border-b border-gray-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 flex justify-between items-center whitespace-nowrap">
@@ -541,7 +587,7 @@ export default function AdminDashboard() {
               placeholder="Search customers"
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
-              className="w-full pl-9 pr-4 py-2 bg-gray-100 dark:bg-slate-800 border border-transparent focus:border-indigo-500 rounded-xl text-sm focus:outline-none transition-colors dark:text-gray-100 placeholder-gray-500"
+              className="w-full pl-9 pr-4 py-2 bg-gray-100 dark:bg-slate-800 border border-transparent focus:border-indigo-500 rounded-xl text-base md:text-sm focus:outline-none transition-colors dark:text-gray-100 placeholder-gray-500"
             />
           </div>
         </div>
@@ -588,7 +634,10 @@ export default function AdminDashboard() {
               <button
                 key={member.userId}
                 type="button"
-                onClick={() => setSelectedUserId(member.userId)}
+                onClick={() => {
+                  setSelectedUserId(member.userId);
+                  if (isPhoneWidth()) setIsSidebarOpen(false);
+                }}
                 className={`w-full text-left cursor-pointer p-4 rounded-xl flex justify-between items-center transition-all duration-200 border-l-4 ${
                   isSelected
                     ? "bg-indigo-50 border-indigo-500 dark:bg-indigo-900/20 dark:border-indigo-400 shadow-sm"
@@ -621,17 +670,19 @@ export default function AdminDashboard() {
           })}
         </div>
 
-        <div className="p-4 border-t border-gray-100 dark:border-slate-800 text-center">
-          <button
-            onClick={handleLogout}
-            className="text-sm font-medium text-gray-500 hover:text-red-500 dark:text-gray-400 dark:hover:text-red-400 transition-colors w-full p-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20"
-          >
-            Sign Out Securely
-          </button>
-        </div>
+        {user && (
+          <AccountFooter
+            name={myDisplayName}
+            email={user.email}
+            subtitle={`Admin · ${companyName}`}
+            onOpenProfile={() => setIsProfileOpen(true)}
+            onSignOut={() => void handleLogout()}
+          />
+        )}
       </div>
 
-      <div className="flex-1 flex flex-col relative bg-transparent overflow-hidden">
+      {/* On phones the list and the chat take turns filling the screen. */}
+      <div className={`flex-1 flex-col relative bg-transparent overflow-hidden min-w-0 ${isSidebarOpen ? "hidden md:flex" : "flex"}`}>
         {!isSidebarOpen && (
           <button
             onClick={() => setIsSidebarOpen(true)}
@@ -652,15 +703,21 @@ export default function AdminDashboard() {
           </div>
         ) : (
           <>
-            <div className={`px-8 py-5 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-gray-200 dark:border-slate-800 shadow-sm flex justify-between items-center z-10 transition-all duration-300 ${!isSidebarOpen ? "pl-24" : ""}`}>
+            <div className={`px-4 md:px-8 py-3 md:py-5 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-gray-200 dark:border-slate-800 shadow-sm flex justify-between items-center z-10 transition-all duration-300 ${!isSidebarOpen ? "pl-20 md:pl-24" : ""}`}>
               <div className="flex items-center gap-4">
                 <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-indigo-500 to-blue-500 flex items-center justify-center text-white font-bold shadow-sm">
-                  {selectedUserProfile?.email?.[0]?.toUpperCase() ?? "C"}
+                  {(selectedUserProfile?.displayName || selectedUserProfile?.email)?.[0]?.toUpperCase() ?? "C"}
                 </div>
                 <div>
                   <h2 className="text-lg font-bold text-gray-900 dark:text-white">
-                    {selectedUserProfile?.email ?? companyUsers.find((member) => member.userId === selectedUserId)?.userEmail ?? selectedUserId}
+                    {selectedUserProfile?.displayName || selectedUserProfile?.email || companyUsers.find((member) => member.userId === selectedUserId)?.userEmail || selectedUserId}
                   </h2>
+                  {selectedUserProfile?.displayName && (
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      {selectedUserProfile.email}
+                      {selectedUserProfile.phone ? ` · ${selectedUserProfile.phone}` : ""}
+                    </p>
+                  )}
                   <div className="flex items-center gap-1.5 mt-0.5">
                     <span className={`w-2 h-2 rounded-full ${selectedUserProfile?.online ? "bg-emerald-500" : "bg-gray-400"}`}></span>
                     <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
@@ -676,12 +733,12 @@ export default function AdminDashboard() {
             </div>
 
             {isUserTyping && (
-              <div className="absolute top-[88px] left-0 w-full px-8 py-2 bg-indigo-50/80 dark:bg-indigo-900/20 backdrop-blur-sm border-b border-indigo-100 dark:border-indigo-900/30 text-xs text-indigo-700 dark:text-indigo-300 flex items-center space-x-2 z-0 animate-fade-in-up">
+              <div className="w-full px-4 md:px-8 py-2 bg-indigo-50/80 dark:bg-indigo-900/20 backdrop-blur-sm border-b border-indigo-100 dark:border-indigo-900/30 text-xs text-indigo-700 dark:text-indigo-300 flex items-center space-x-2 z-0 animate-fade-in-up">
                 <span className="font-medium animate-pulse">Customer is typing...</span>
               </div>
             )}
 
-            <div className="flex-1 p-8 overflow-y-auto space-y-4">
+            <div className="flex-1 p-4 md:p-8 overflow-y-auto space-y-4">
               {messages.length === 0 && (
                 <div className="text-center text-gray-400 py-10 text-sm">No messages yet. Say hello to start the conversation.</div>
               )}
@@ -733,7 +790,7 @@ export default function AdminDashboard() {
               <div ref={messagesEndRef} />
             </div>
 
-            <div className="p-6 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-t border-gray-200 dark:border-slate-800 shadow-lg z-10">
+            <div className="p-3 md:p-6 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-t border-gray-200 dark:border-slate-800 shadow-lg z-10">
               <div className="max-w-full mx-auto flex items-end gap-2 bg-gray-100 dark:bg-slate-800 p-1.5 rounded-3xl border border-gray-200 dark:border-slate-700 focus-within:ring-2 focus-within:ring-indigo-500/50 transition-all">
                 <input
                   type="file"
@@ -758,7 +815,7 @@ export default function AdminDashboard() {
                   value={newMessage}
                   onChange={(event) => void handleAdminTyping(event.target.value)}
                   placeholder={`Type a message from ${companyName} support...`}
-                  className="flex-1 bg-transparent px-4 py-3 focus:outline-none text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 text-sm"
+                  className="flex-1 bg-transparent px-4 py-3 focus:outline-none text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 text-base md:text-sm"
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && !event.nativeEvent.isComposing) void sendMessage();
                   }}
@@ -788,6 +845,15 @@ export default function AdminDashboard() {
           </>
         )}
       </div>
+
+      {isProfileOpen && user && (
+        <ProfileDialog
+          user={user}
+          role="admin"
+          companyId={companyId}
+          onClose={() => setIsProfileOpen(false)}
+        />
+      )}
     </div>
   );
 }
