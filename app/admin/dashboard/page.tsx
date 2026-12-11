@@ -5,6 +5,8 @@ import type { User } from "firebase/auth";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { db, getFirebaseAuth } from "../../lib/firebase";
 import { registerPushToken } from "../../lib/push";
+import AccountFooter from "../../components/AccountFooter";
+import ProfileDialog from "../../components/ProfileDialog";
 import { useRouter } from "next/navigation";
 import {
   addDoc,
@@ -24,8 +26,10 @@ import { getDownloadURL, getStorage, ref, uploadBytes } from "firebase/storage";
 import {
   type AppUserProfile,
   type ChatMessageRecord,
+  type CompanyRecord,
   type ConversationRecord,
   type MembershipRecord,
+  getCompanyRef,
   getConversationRef,
   getMembershipRef,
   getMessagesCollection,
@@ -65,6 +69,9 @@ export default function AdminDashboard() {
   const [selectedUserProfile, setSelectedUserProfile] = useState<AppUserProfile | null>(null);
   const [legacyChatUserIds, setLegacyChatUserIds] = useState<string[]>([]);
   const [userDirectory, setUserDirectory] = useState<Record<string, AppUserProfile>>({});
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [myProfile, setMyProfile] = useState<AppUserProfile | null>(null);
+  const [company, setCompany] = useState<CompanyRecord | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -72,7 +79,8 @@ export default function AdminDashboard() {
   const isSendingRef = useRef(false);
 
   const companyId = adminProfile?.companyId ?? "";
-  const companyName = adminProfile?.companyName ?? companyId;
+  const companyName = company?.name || adminProfile?.companyName || companyId;
+  const myDisplayName = myProfile?.displayName ?? adminProfile?.displayName;
   const isLegacyCompany = companyId === LEGACY_COMPANY_ID;
 
   const legacyUsers = useMemo<MembershipRecord[]>(() => {
@@ -151,7 +159,6 @@ export default function AdminDashboard() {
         lastSeen: serverTimestamp(),
         role: "admin",
         companyId: adminProfile.companyId,
-        companyName: adminProfile.companyName ?? adminProfile.companyId,
       }, { merge: true });
     };
 
@@ -162,7 +169,6 @@ export default function AdminDashboard() {
         lastSeen: serverTimestamp(),
         role: "admin",
         companyId: adminProfile.companyId,
-        companyName: adminProfile.companyName ?? adminProfile.companyId,
       }, { merge: true });
     };
 
@@ -180,6 +186,26 @@ export default function AdminDashboard() {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [adminProfile, user]);
+
+  useEffect(() => {
+    if (!user) return;
+
+    const unsubscribe = onSnapshot(doc(db, "users", user.uid), (docSnap) => {
+      setMyProfile(docSnap.exists() ? (docSnap.data() as AppUserProfile) : null);
+    }, (error) => console.warn("Own profile listener error:", error));
+
+    return () => unsubscribe();
+  }, [user]);
+
+  useEffect(() => {
+    if (!companyId) return;
+
+    const unsubscribe = onSnapshot(getCompanyRef(db, companyId), (docSnap) => {
+      setCompany(docSnap.exists() ? (docSnap.data() as CompanyRecord) : null);
+    }, (error) => console.warn("Company listener error:", error));
+
+    return () => unsubscribe();
+  }, [companyId]);
 
   useEffect(() => {
     if (!companyId) return;
@@ -342,7 +368,6 @@ export default function AdminDashboard() {
         lastSeen: serverTimestamp(),
         role: "admin",
         companyId: adminProfile.companyId,
-        companyName: adminProfile.companyName ?? adminProfile.companyId,
       }, { merge: true });
 
       await signOut(auth);
@@ -386,7 +411,7 @@ export default function AdminDashboard() {
     const typingRef = isLegacySelectedUser
       ? doc(db, "chats", selectedUserId, "typing", "admin")
       : getTypingRef(db, companyId, selectedUserId, "admin");
-    const senderLabel = adminProfile.displayName || user?.email || `${companyName} support`;
+    const senderLabel = myDisplayName || user?.email || `${companyName} support`;
 
     if (!isTypingRef.current) {
       isTypingRef.current = true;
@@ -440,7 +465,7 @@ export default function AdminDashboard() {
     setSendError("");
 
     const trimmedMessage = newMessage.trim();
-    const senderLabel = adminProfile?.displayName || user.email || `${companyName} support`;
+    const senderLabel = myDisplayName || user.email || `${companyName} support`;
     const fileToSend = imageFile;
 
     try {
@@ -621,14 +646,15 @@ export default function AdminDashboard() {
           })}
         </div>
 
-        <div className="p-4 border-t border-gray-100 dark:border-slate-800 text-center">
-          <button
-            onClick={handleLogout}
-            className="text-sm font-medium text-gray-500 hover:text-red-500 dark:text-gray-400 dark:hover:text-red-400 transition-colors w-full p-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20"
-          >
-            Sign Out Securely
-          </button>
-        </div>
+        {user && (
+          <AccountFooter
+            name={myDisplayName}
+            email={user.email}
+            subtitle={`Admin · ${companyName}`}
+            onOpenProfile={() => setIsProfileOpen(true)}
+            onSignOut={() => void handleLogout()}
+          />
+        )}
       </div>
 
       <div className="flex-1 flex flex-col relative bg-transparent overflow-hidden">
@@ -655,12 +681,18 @@ export default function AdminDashboard() {
             <div className={`px-8 py-5 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-gray-200 dark:border-slate-800 shadow-sm flex justify-between items-center z-10 transition-all duration-300 ${!isSidebarOpen ? "pl-24" : ""}`}>
               <div className="flex items-center gap-4">
                 <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-indigo-500 to-blue-500 flex items-center justify-center text-white font-bold shadow-sm">
-                  {selectedUserProfile?.email?.[0]?.toUpperCase() ?? "C"}
+                  {(selectedUserProfile?.displayName || selectedUserProfile?.email)?.[0]?.toUpperCase() ?? "C"}
                 </div>
                 <div>
                   <h2 className="text-lg font-bold text-gray-900 dark:text-white">
-                    {selectedUserProfile?.email ?? companyUsers.find((member) => member.userId === selectedUserId)?.userEmail ?? selectedUserId}
+                    {selectedUserProfile?.displayName || selectedUserProfile?.email || companyUsers.find((member) => member.userId === selectedUserId)?.userEmail || selectedUserId}
                   </h2>
+                  {selectedUserProfile?.displayName && (
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      {selectedUserProfile.email}
+                      {selectedUserProfile.phone ? ` · ${selectedUserProfile.phone}` : ""}
+                    </p>
+                  )}
                   <div className="flex items-center gap-1.5 mt-0.5">
                     <span className={`w-2 h-2 rounded-full ${selectedUserProfile?.online ? "bg-emerald-500" : "bg-gray-400"}`}></span>
                     <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
@@ -788,6 +820,15 @@ export default function AdminDashboard() {
           </>
         )}
       </div>
+
+      {isProfileOpen && user && (
+        <ProfileDialog
+          user={user}
+          role="admin"
+          companyId={companyId}
+          onClose={() => setIsProfileOpen(false)}
+        />
+      )}
     </div>
   );
 }

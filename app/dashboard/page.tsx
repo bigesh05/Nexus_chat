@@ -5,6 +5,8 @@ import type { User } from "firebase/auth";
 import { useEffect, useRef, useState } from "react";
 import { db, getFirebaseAuth } from "../lib/firebase";
 import { registerPushToken } from "../lib/push";
+import AccountFooter from "../components/AccountFooter";
+import ProfileDialog from "../components/ProfileDialog";
 import { useRouter } from "next/navigation";
 import {
   addDoc,
@@ -76,6 +78,10 @@ export default function UserDashboard() {
   const [activeCompanyAdmins, setActiveCompanyAdmins] = useState<AppUserProfile[]>([]);
   const [conversationMap, setConversationMap] = useState<Record<string, ConversationRecord>>({});
   const [hasLegacyDologamingChat, setHasLegacyDologamingChat] = useState(false);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [myProfile, setMyProfile] = useState<AppUserProfile | null>(null);
+  // Live company details (name, description, ...) for every company the customer has joined.
+  const [companyDetails, setCompanyDetails] = useState<Record<string, CompanyRecord>>({});
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -104,13 +110,20 @@ export default function UserDashboard() {
             status: "approved" as const,
           }]
     ),
-  ].sort((a, b) => a.companyName.localeCompare(b.companyName));
+  ]
+    .map((membership) => ({
+      ...membership,
+      companyName: companyDetails[membership.companyId]?.name || membership.companyName,
+    }))
+    .sort((a, b) => a.companyName.localeCompare(b.companyName));
 
   const activeMembership = effectiveMemberships.find((membership) => membership.companyId === selectedCompanyId) ?? null;
   const isLegacyDologamingChat = selectedCompanyId === LEGACY_COMPANY_ID && hasLegacyDologamingChat;
 
   const activeConversation = selectedCompanyId ? conversationMap[selectedCompanyId] : undefined;
   const activeCompanyName = activeMembership?.companyName ?? activeConversation?.companyName ?? "Company";
+  const activeCompanyDetails = selectedCompanyId ? companyDetails[selectedCompanyId] : undefined;
+  const myLabel = myProfile?.displayName || user?.email || "Customer";
   const canChat = activeMembership?.status === "approved" || isLegacyDologamingChat;
   const hasActiveAdmin = activeCompanyAdmins.some((admin) => admin.online);
   const latestAdminLastSeen = activeCompanyAdmins.reduce<AppUserProfile["lastSeen"] | null>((latest, admin) => {
@@ -178,6 +191,35 @@ export default function UserDashboard() {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+
+    const unsubscribe = onSnapshot(doc(db, "users", user.uid), (docSnap) => {
+      setMyProfile(docSnap.exists() ? (docSnap.data() as AppUserProfile) : null);
+    }, (error) => console.warn("Own profile listener error:", error));
+
+    return () => unsubscribe();
+  }, [user]);
+
+  const companyIdsKey = memberships.map((membership) => membership.companyId).sort().join(",");
+
+  useEffect(() => {
+    if (!user || !companyIdsKey) return;
+
+    const unsubscribers = companyIdsKey.split(",").map((companyId) =>
+      onSnapshot(getCompanyRef(db, companyId), (docSnap) => {
+        setCompanyDetails((prev) => {
+          const next = { ...prev };
+          if (docSnap.exists()) next[companyId] = docSnap.data() as CompanyRecord;
+          else delete next[companyId];
+          return next;
+        });
+      }, (error) => console.warn("Company listener error:", error))
+    );
+
+    return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
+  }, [companyIdsKey, user]);
 
   useEffect(() => {
     if (!user) return;
@@ -521,7 +563,7 @@ export default function UserDashboard() {
       isTypingRef.current = true;
       await setDoc(typingRef, {
         isTyping: true,
-        senderLabel: user.email ?? "Customer",
+        senderLabel: myLabel,
       }, { merge: true });
     }
 
@@ -573,7 +615,7 @@ export default function UserDashboard() {
           text: trimmedMessage,
           senderId: user.uid,
           senderRole: "user",
-          senderLabel: user.email ?? "Customer",
+          senderLabel: myLabel,
           createdAt: serverTimestamp(),
           seen: false,
           imageUrl,
@@ -727,14 +769,12 @@ export default function UserDashboard() {
           })}
         </div>
 
-        <div className="p-4 border-t border-gray-100 dark:border-slate-800 text-center">
-          <button
-            onClick={handleLogout}
-            className="text-sm font-medium text-gray-500 hover:text-red-500 dark:text-gray-400 dark:hover:text-red-400 transition-colors w-full p-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20"
-          >
-            Disconnect
-          </button>
-        </div>
+        <AccountFooter
+          name={myProfile?.displayName}
+          email={user.email}
+          onOpenProfile={() => setIsProfileOpen(true)}
+          onSignOut={() => void handleLogout()}
+        />
       </div>
 
       <div className="flex-1 flex flex-col relative bg-transparent overflow-hidden">
@@ -779,6 +819,11 @@ export default function UserDashboard() {
                   <h2 className="text-lg font-bold text-gray-900 dark:text-white">
                     {activeCompanyName}
                   </h2>
+                  {activeCompanyDetails?.description && (
+                    <p className="text-xs text-gray-500 dark:text-gray-400 max-w-xl truncate" title={activeCompanyDetails.description}>
+                      {activeCompanyDetails.description}
+                    </p>
+                  )}
                   <div className="flex items-center gap-1.5 mt-0.5">
                     <span className={`w-2 h-2 rounded-full ${hasActiveAdmin ? "bg-emerald-500" : "bg-gray-400"}`}></span>
                     <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
@@ -791,6 +836,7 @@ export default function UserDashboard() {
                   </div>
                 </div>
               </div>
+              <CompanyContactLinks company={activeCompanyDetails} />
             </div>
 
             {isTyping && (
@@ -819,6 +865,11 @@ export default function UserDashboard() {
                           : "bg-white dark:bg-slate-800 text-gray-800 dark:text-gray-100 border border-gray-100 dark:border-slate-700 rounded-bl-none"
                       }`}
                     >
+                      {!isUserMessage && message.senderLabel && (
+                        <p className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-300 mb-1">
+                          {message.senderLabel}
+                        </p>
+                      )}
                       {message.imageUrl && (
                         <Image
                           src={message.imageUrl}
@@ -910,6 +961,37 @@ export default function UserDashboard() {
       </div>
 
       <audio ref={audioRef} src="/notifications.wav" preload="auto" />
+
+      {isProfileOpen && (
+        <ProfileDialog user={user} role="user" onClose={() => setIsProfileOpen(false)} />
+      )}
+    </div>
+  );
+}
+
+function CompanyContactLinks({ company }: { company?: CompanyRecord }) {
+  if (!company?.website && !company?.supportEmail && !company?.phone) return null;
+
+  const linkClass = "p-2 text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-lg transition-colors";
+  const website = company.website && /^https?:\/\//.test(company.website) ? company.website : null;
+
+  return (
+    <div className="flex items-center gap-1 shrink-0">
+      {website && (
+        <a href={website} target="_blank" rel="noopener noreferrer" className={linkClass} title={website} aria-label="Company website">
+          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0zM3.6 9h16.8M3.6 15h16.8M12 3a15 15 0 010 18M12 3a15 15 0 000 18" /></svg>
+        </a>
+      )}
+      {company.supportEmail && (
+        <a href={`mailto:${company.supportEmail}`} className={linkClass} title={company.supportEmail} aria-label="Email support">
+          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l9 6 9-6M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>
+        </a>
+      )}
+      {company.phone && (
+        <a href={`tel:${company.phone.replace(/[^+\d]/g, "")}`} className={linkClass} title={company.phone} aria-label="Call support">
+          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.95.68l1.5 4.49a1 1 0 01-.5 1.21l-2.26 1.13a11 11 0 005.52 5.52l1.13-2.26a1 1 0 011.21-.5l4.49 1.5a1 1 0 01.68.95V19a2 2 0 01-2 2h-1C9.72 21 3 14.28 3 6V5z" /></svg>
+        </a>
+      )}
     </div>
   );
 }

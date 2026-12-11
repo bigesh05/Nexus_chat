@@ -84,8 +84,24 @@ service cloud.firestore {
     match /companies/{companyId} {
       // Customers need to look a company up by its ID to join it.
       allow read: if signedIn();
-      // Companies are created in the Firebase console only.
-      allow write: if false;
+      // Companies are created and deleted in the Firebase console only.
+      allow create, delete: if false;
+
+      // The company's own admin may edit its public details, nothing else.
+      allow update: if isCompanyAdmin(companyId) &&
+        onlyChanges(['name', 'description', 'website', 'supportEmail', 'phone', 'updatedAt', 'updatedBy']) &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 80 &&
+        request.resource.data.get('description', '') is string &&
+        request.resource.data.get('description', '').size() <= 500 &&
+        request.resource.data.get('website', '') is string &&
+        request.resource.data.get('website', '').size() <= 200 &&
+        request.resource.data.get('supportEmail', '') is string &&
+        request.resource.data.get('supportEmail', '').size() <= 120 &&
+        request.resource.data.get('phone', '') is string &&
+        request.resource.data.get('phone', '').size() <= 30 &&
+        request.resource.data.get('updatedBy', request.auth.uid) == request.auth.uid;
 
       // The company's copy of each join request.
       match /memberships/{userId} {
